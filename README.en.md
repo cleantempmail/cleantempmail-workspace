@@ -33,7 +33,7 @@ Everything is created in your own Cloudflare account. Use **one-click deploy** (
   - **Standard**: enable **R2** in the dashboard (10 GB free; Cloudflare asks for a card when you enable it)
   - **No-card**: no R2; mail is stored in D1 and KV, which need no card but hold less. See [No-card mode](#no-card-mode)
 - One of the following sending services (or both, as backups for each other):
-  - **Cloudflare Email Sending**: requires Workers Paid ($5/month)
+  - **Cloudflare Email Sending**: sending to any recipient requires Workers Paid ($5/month). Workers Free can turn it on too, but can send only to verified destination addresses in your Cloudflare account (usually your own mailbox)
   - **Resend**: sign up at [resend.com](https://resend.com) and create an API key (free plan: 100 emails/day, 3,000/month, up to 3 domains)
 
 ### Option A: one-click deploy
@@ -117,7 +117,7 @@ After signing in you can add a passkey (fingerprint / face / device PIN) under *
 ### 5. Add a domain
 
 1. Go to **Domains → Add domain** and pick a domain from your account
-2. The app turns on Email Routing, points the catch-all at this Worker, and sets up sending (Cloudflare if you have Workers Paid, otherwise Resend)
+2. The app turns on Email Routing, points the catch-all at this Worker, and sets up sending (Cloudflare with Workers Paid; on Workers Free, Resend if you've added a Resend API key, otherwise Cloudflare, which can send only to verified destination addresses)
 
 If the domain already uses another mail provider (e.g. Google Workspace MX records), you're asked to confirm before they're replaced, and the old records are backed up. DNS changes usually take a few minutes.
 
@@ -201,7 +201,7 @@ Limits to know:
 - **Forgot the admin password**: click "Forgot password?" on the sign-in page and paste an API token for the same account
 - **redirect_uri mismatch when signing in with OAuth**: the OAuth client's Redirect URL must exactly match your app address, including `https://` and `/auth/callback`
 - **Mail isn't arriving**: click "Health check" on the domain card. It checks Email Routing, MX, catch-all, SPF and DMARC and can fix them in one click
-- **Cloudflare sending fails**: usually the account doesn't have Workers Paid. Switch to Resend, or set Resend as the backup
+- **Cloudflare sending fails**: usually the account doesn't have Workers Paid. Workers Free can send only to verified destination addresses in your Cloudflare account, so sending to anyone else fails with a message saying so. Switch to Resend, or set Resend as the backup (with a backup, those messages go out through Resend automatically)
 - **Resend says the domain slots are full**: the free plan allows 3 domains. Free one up (see step 7) or upgrade your Resend plan. With many domains, Workers Paid with Cloudflare sending is simpler: 3,000 emails/month included and no limit on the number of domains
 - **No address after deploying**: check the "访问地址" (address) line at the end of the build log. If it's missing, open the Worker in the dashboard → **Settings → Domains & Routes** and enable workers.dev or add a custom domain
 - **AI features unavailable**: summaries, translation and reply drafts use Workers AI, which has a daily free allowance. Workers Paid accounts use DeepSeek V4.1 Flash; free accounts can't use that model and switch to Gemma 4 26B automatically
@@ -215,7 +215,7 @@ Limits to know:
 | | Workers Free | Workers Paid ($5/month) |
 |---|---|---|
 | Receiving (Email Routing + Worker) | ✅ (very large messages may exceed CPU limits; the raw message is still kept) | ✅ |
-| Cloudflare Email Sending to any recipient | ❌ | ✅ (beta; new accounts start with a low daily quota) |
+| Cloudflare Email Sending to any recipient | ❌ (verified destination addresses only) | ✅ (beta; new accounts start with a low daily quota) |
 | Sending through Resend | ✅ | ✅ |
 | Workers AI | Daily free allowance (Gemma 4 26B) | Daily free allowance + pay as you go (DeepSeek V4.1 Flash) |
 

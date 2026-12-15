@@ -582,7 +582,7 @@ function sending(body) {
   const byProvider = (p) => store.domains.filter((d) => d.send_provider === p).map((d) => d.name);
   body.innerHTML = `
     <section class="set-card">
-      <div class="set-row"><div><b>${icon("cloud")} Cloudflare Email Sending</b><span>使用本 Worker 的发件绑定，无需额外配置。需要账户开通 Workers Paid（$5/月），目前为 Beta；新账户每日额度较低，会随信誉逐步提高。单封邮件上限 5 MB。</span></div></div>
+      <div class="set-row"><div><b>${icon("cloud")} Cloudflare Email Sending</b><span>使用本 Worker 的发件绑定，无需额外配置。Workers Free 账户只能发给 Cloudflare 里已验证的目标地址，发给任意地址需要 Workers Paid（$5/月）。目前为 Beta；新账户每日额度较低，会随信誉逐步提高。单封邮件上限 5 MB。</span></div></div>
       <div class="set-sub muted small">使用中：${byProvider("cloudflare").map(esc).join("、") || "无"}</div>
     </section>
     <section class="set-card">

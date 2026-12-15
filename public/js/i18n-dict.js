@@ -627,7 +627,7 @@ export const EXACT = {
   "还没有域名": "No domains yet",
   "点「添加域名」，从你的 Cloudflare 账户中选择一个域名。": "Click “Add domain” to pick a domain from your Cloudflare account.",
   "管理员还没有为你分配域名。": "An admin hasn't given you access to any domains yet.",
-  "Cloudflare 发件需要 Workers Paid（$5/月）。没有开通的话，可以先在": "Cloudflare sending requires Workers Paid ($5/month). Without it, you can add a Resend API key under",
+  "Workers Free 账户的 Cloudflare 发件只能发给 Cloudflare 里已验证的目标地址，发给任意地址需要 Workers Paid（$5/月）。没有开通的话，可以先在": "On Workers Free, Cloudflare can send only to verified destination addresses in your Cloudflare account; sending to any address requires Workers Paid ($5/month). Without it, you can add a Resend API key under",
   "发件服务": "Sending",
   "填写 Resend API Key，开通发件时会自动改用 Resend。": "and Resend will be used automatically when you set up sending.",
   "成功": "Succeeded",
@@ -815,7 +815,10 @@ export const EXACT = {
   "已关闭 AI 判定": "AI screening turned off",
 
   // ---- Settings: Sending (settings.js) ----
-  "使用本 Worker 的发件绑定，无需额外配置。需要账户开通 Workers Paid（$5/月），目前为 Beta；新账户每日额度较低，会随信誉逐步提高。单封邮件上限 5 MB。": "Uses this Worker's email sending binding, so no extra setup is needed. Requires Workers Paid ($5/month) and is currently in beta. New accounts start with a low daily quota that grows with reputation. 5 MB limit per message.",
+  "使用本 Worker 的发件绑定，无需额外配置。Workers Free 账户只能发给 Cloudflare 里已验证的目标地址，发给任意地址需要 Workers Paid（$5/月）。目前为 Beta；新账户每日额度较低，会随信誉逐步提高。单封邮件上限 5 MB。": "Uses this Worker's email sending binding, so no extra setup is needed. On Workers Free it can send only to verified destination addresses in your Cloudflare account; sending to any address requires Workers Paid ($5/month). Currently in beta. New accounts start with a low daily quota that grows with reputation. 5 MB limit per message.",
+  "Cloudflare 发送失败：账户是 Workers Free，Cloudflare 只能发给账户里已验证的目标地址。发给其他人需要开通 Workers Paid，或在「域名」页为这个域名开启 Resend 备用发件": "Cloudflare send failed: the account is on Workers Free, so Cloudflare can send only to verified destination addresses in your account. To send to anyone else, upgrade to Workers Paid or turn on Resend backup sending for this domain on the Domains page",
+  "Cloudflare 发件范围": "Cloudflare sending scope",
+  "账户是 Workers Free：只能发给 Cloudflare 里已验证的目标地址。发给其他人需要开通 Workers Paid，或改用 Resend 发件": "The account is on Workers Free: Cloudflare can send only to verified destination addresses in your Cloudflare account. To send to anyone else, upgrade to Workers Paid or send with Resend",
   "使用中：无": "In use: none",
   "已配置": "Configured",
   "未配置": "Not configured",
