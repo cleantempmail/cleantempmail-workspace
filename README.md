@@ -87,7 +87,7 @@
   - **标准版**：在控制台开通 **R2**（免费 10 GB，开通时需要绑卡）
   - **免绑卡版**：不用 R2，邮件存在 D1 和 KV 里，不需要绑卡，但容量较小，见下面的[免绑卡模式](#免绑卡模式)
 - 发件服务二选一（也可以两个都配，互为备用）：
-  - **Cloudflare Email Sending**：账户需要 Workers Paid（$5/月）
+  - **Cloudflare Email Sending**：发给任意收件人需要 Workers Paid（$5/月）。Workers Free 也能开通，但只能发给 Cloudflare 里已验证的目标地址（一般是你自己的邮箱）
   - **Resend**：注册 [resend.com](https://resend.com) 并创建一个 API Key（免费版每天 100 封、每月 3000 封，最多 3 个域名）
 
 ### 方式一：一键部署
@@ -171,7 +171,7 @@ npm run deploy:cf      # 只检查不部署：npm run deploy:cf -- --dry-run
 ### 第 5 步：添加域名
 
 1. 进入「域名管理 → 添加域名」，从账户里选择要收信的域名
-2. 应用会自动完成：开启 Email Routing、把 Catch-all 投递到本 Worker、开通发件服务（有 Workers Paid 用 Cloudflare，否则用 Resend）
+2. 应用会自动完成：开启 Email Routing、把 Catch-all 投递到本 Worker、开通发件服务（有 Workers Paid 用 Cloudflare；Workers Free 填了 Resend API Key 的用 Resend，没填的先用 Cloudflare，只能发给已验证的目标地址）
 
 如果域名已经在用其他邮箱（例如 Google Workspace 的 MX 记录），会先提示你确认再替换，原来的记录会备份。DNS 生效通常需要几分钟。
 
@@ -256,7 +256,7 @@ Cloudflare 开通 R2 时要求绑卡（免费额度内不扣费）。不想绑�
 - **忘记管理员密码**：登录页点「忘记密码？」，粘贴同一个账户的 API 令牌即可重设
 - **使用 OAuth 登录时提示 redirect_uri 不匹配**：OAuth 客户端的 Redirect URL 必须和访问地址完全一致，包括 `https://` 和 `/auth/callback`
 - **收不到邮件**：在域名卡片上点「健康检查」，会逐项检查 Email Routing、MX、Catch-all、SPF、DMARC，并可以一键修复
-- **Cloudflare 发件失败**：通常是账户没有开通 Workers Paid。可以改用 Resend，或把 Resend 设为备用
+- **Cloudflare 发件失败**：通常是账户没有开通 Workers Paid。Workers Free 只能发给 Cloudflare 里已验证的目标地址，发给其他人会提示「只能发给账户里已验证的目标地址」。可以改用 Resend，或把 Resend 设为备用（设了备用会自动改走 Resend）
 - **Resend 提示名额已满**：免费版最多 3 个域名。先释放一个不常用的域名（见第 6 步），或升级 Resend 套餐。域名多的话，开通 Workers Paid 用 Cloudflare 发件更省事：每月含 3,000 封，不限域名数
 - **部署后找不到访问地址**：看构建日志最后一行的「访问地址」。如果没有，在控制台打开这个 Worker → **Settings → Domains & Routes**，启用 workers.dev 或添加自定义域名
 - **Workers AI 功能不可用**：AI 摘要、翻译、起草回复使用 Workers AI，有每日免费额度，用完后会提示稍后再试。Workers Paid 账户用 DeepSeek V4.1 Flash；免费账户用不了这个模型，会自动改用 Gemma 4 26B
@@ -270,7 +270,7 @@ Cloudflare 开通 R2 时要求绑卡（免费额度内不扣费）。不想绑�
 | | Workers Free | Workers Paid（$5/月） |
 |---|---|---|
 | 收件（Email Routing + Worker） | ✅（大邮件可能超出 CPU 限制，解析失败时仍会保存原文） | ✅ |
-| Cloudflare Email Sending 发给任意收件人 | ❌ | ✅（Beta，新账户每日额度较低） |
+| Cloudflare Email Sending 发给任意收件人 | ❌（只能发给 Cloudflare 里已验证的目标地址） | ✅（Beta，新账户每日额度较低） |
 | 通过 Resend 发件 | ✅ | ✅ |
 | 存储 | 免绑卡版：D1 + KV（不需要绑卡）；标准版：R2 免费 10 GB（需要绑卡） | 同左 |
 | Workers AI（摘要、翻译、起草、垃圾判定） | 每日免费额度（Gemma 4 26B） | 每日免费额度 + 按量（DeepSeek V4.1 Flash） |

@@ -1,4 +1,5 @@
-// 发件服务：Cloudflare Email Sending（需要 Workers Paid）或 Resend（免费额度可用）
+// 发件服务：Cloudflare Email Sending 或 Resend（免费额度可用）
+// Cloudflare 发件从 2026-11-24 起对 Workers Free 开放，但只能发给账户里已验证的目标地址；发给任意地址需要 Workers Paid
 import type { Env } from "./env";
 import { decrypt, getSetting } from "./util";
 
@@ -43,7 +44,11 @@ const CF_FAILOVER = new Set([
   "E_DAILY_LIMIT_EXCEEDED",
   "E_CONTENT_TOO_LARGE",
   "E_INTERNAL_SERVER_ERROR",
+  // Workers Free：收件人不是已验证的目标地址，整封被拒。换 Resend 能发出去
+  "E_RECIPIENT_PLAN_RESTRICTED",
 ]);
+const CF_PLAN_RESTRICTED_MSG =
+  "Cloudflare 发送失败：账户是 Workers Free，Cloudflare 只能发给账户里已验证的目标地址。发给其他人需要开通 Workers Paid，或在「域名」页为这个域名开启 Resend 备用发件";
 // Resend：额度、密钥、域名未验证。500 可能已经收下，不切换
 const RESEND_FAILOVER = new Set([
   "rate_limit_exceeded",
@@ -83,6 +88,7 @@ export async function sendVia(env: Env, provider: Provider, m: Outgoing): Promis
       const code: string | undefined = e?.code ?? msg.match(/\bE_[A-Z_]+\b/)?.[0];
       // 没有错误码的通常是绑定/开通层面的问题（例如账户未开通 Workers Paid）
       const failover = code ? CF_FAILOVER.has(code) : !UNCERTAIN.test(msg);
+      if (code === "E_RECIPIENT_PLAN_RESTRICTED") throw new SendError(CF_PLAN_RESTRICTED_MSG, code, failover);
       throw new SendError(`Cloudflare 发送失败：${msg}`, code, failover);
     }
   }

@@ -1,10 +1,10 @@
 // Workers AI 模型选择：付费账户用 DeepSeek V4.1 Flash，免费账户自动改用 Gemma 4
 // DeepSeek V4.1 Flash 不对 Workers Free 开放（调用返回 403 / 错误 5035）。失败一次后记住，一段时间内直接用免费模型；
 // 到期再试一次付费模型，这样账户升级到 Workers Paid 后会自动切回来。
-// 两个模型都不在 Cloudflare 2026-11-20 的下线名单里（Qwen3-30B-A3B 在名单上，届时返回 410 / 5028）。
+// 付费模型用 1214 版：之前的 1017 版计划 2026-12-28 下线（之后返回 410 / 5028）。Gemma 4 目前没有下线计划。
 import type { Env } from "./env";
 
-export const AI_MODEL_PAID = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+export const AI_MODEL_PAID = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 export const AI_MODEL_FREE = "@cf/google/gemma-4-26b-a4b-it";
 
 export interface ChatMessage {

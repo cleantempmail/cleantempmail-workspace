@@ -123,7 +123,7 @@ export async function provisionDomain(
        receive_status = 'active', updated_at = excluded.updated_at`,
   ).bind(domain, zoneId, accountId, ts, ts).run();
 
-  // 4. 发件：优先 Cloudflare，未开通 Workers Paid 时自动改用 Resend（如已配置 Key）
+  // 4. 发件：优先 Cloudflare；账户只能发给已验证地址（Workers Free）或开通失败时，改用 Resend（如已配置 Key）
   const sendSteps = await setupSending(env, cf, domain, zoneId, opts.preferProvider);
   steps.push(...sendSteps);
   return { ok: true, domain, steps };
@@ -147,12 +147,20 @@ export async function setupSending(
   const steps: Step[] = [];
   const [hasResend, prev] = await Promise.all([
     resendKey(env).then(Boolean),
-    env.DB.prepare("SELECT send_provider, send_status, send_detail, send_meta, fallback_provider FROM domains WHERE name = ?").bind(domain).first<PrevSending>(),
+    env.DB.prepare("SELECT send_provider, send_status, send_detail, send_meta, fallback_provider, account_id FROM domains WHERE name = ?").bind(domain).first<PrevSending>(),
   ]);
   // 显式切换失败时，不要把原来能用的发件服务覆盖成"未开通"
   const keepPrev = Boolean(prefer && prev && prev.send_provider !== "none" && prev.send_provider !== prefer && prev.send_status !== "error");
+  // Workers Free 现在也能开通 Cloudflare 发件，但只能发给已验证的目标地址：有 Resend 时优先用 Resend
+  const restricted = cf && prev?.account_id && prefer !== "resend" ? await cloudflareRecipientRestricted(cf, prev.account_id) : false;
   const order: Provider[] =
-    prefer === "resend" ? ["resend"] : prefer === "cloudflare" ? ["cloudflare"] : ["cloudflare", "resend"];
+    prefer === "resend"
+      ? ["resend"]
+      : prefer === "cloudflare"
+        ? ["cloudflare"]
+        : restricted && hasResend
+          ? ["resend", "cloudflare"]
+          : ["cloudflare", "resend"];
   let cfFailure: string | null = null;
 
   for (const p of order) {
@@ -165,6 +173,7 @@ export async function setupSending(
       steps.push(r.step);
       if (r.status !== "error") {
         await saveSending(env, domain, "cloudflare", r.status, r.step.detail ?? null, null, prev);
+        if (restricted) steps.push({ step: "Cloudflare 发件范围", ok: false, detail: CF_FREE_SCOPE });
         return steps;
       }
       cfFailure = r.step.detail ?? null;
@@ -203,6 +212,21 @@ interface PrevSending {
   send_detail: string | null;
   send_meta: string | null;
   fallback_provider: Provider | null;
+  account_id: string | null;
+}
+
+const CF_FREE_SCOPE = "账户是 Workers Free：只能发给 Cloudflare 里已验证的目标地址。发给其他人需要开通 Workers Paid，或改用 Resend 发件";
+
+// 账户的 Cloudflare 发件是否只能发给已验证的目标地址（Workers Free）。
+// 发件限额接口的 recipient_mode 在 Workers Paid 上是 "arbitrary"；查不到或没有这个字段时按不受限处理，
+// 发送时遇到 E_RECIPIENT_PLAN_RESTRICTED 仍会改用备用发件
+async function cloudflareRecipientRestricted(cf: Cf, accountId: string): Promise<boolean> {
+  try {
+    const r = await cf.get<{ recipient_mode?: string }>(`/accounts/${accountId}/email/sending/limits`);
+    return typeof r?.recipient_mode === "string" && r.recipient_mode !== "arbitrary";
+  } catch {
+    return false;
+  }
 }
 
 async function saveSending(

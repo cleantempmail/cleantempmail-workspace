@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.1.7（2026-12-15）
+
+### AI 换模型
+- Workers Paid 账户改用 DeepSeek V4.1 Flash 的 1214 版。之前用的 1017 版将在 2026 年 12 月 28 日被 Cloudflare 下线。免费账户仍然用 Gemma 4 26B
+
+### Workers Free 也能开通 Cloudflare 发件了
+- Cloudflare 从 2026 年 11 月 24 日起允许 Workers Free 开通发件，但只能发给账户里已验证的目标地址，发给其他人仍然需要 Workers Paid
+- 之前免费账户开通 Cloudflare 发件会失败，应用会自动改用 Resend。现在开通能成功，应用会先检查账户能不能发给任意收件人：只能发给已验证地址、并且填了 Resend API Key 的，新域名仍然用 Resend 发件；没填的用 Cloudflare 发件，并提示只能发给已验证的地址
+- Cloudflare 因为这个限制拒绝发送时，设了 Resend 备用的会自动改走 Resend；没设备用的，提示说明原因和解决办法（之前只显示错误码）。定时发送遇到这种情况不再反复重试
+
 ## 1.1.6（2026-11-15）
 
 ### 修复

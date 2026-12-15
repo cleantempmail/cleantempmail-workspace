@@ -374,7 +374,7 @@ export async function renderDomainsPage(el) {
     }
     ${
       admin && !settings.resendConfigured
-        ? `<div class="notice info">${icon("info")}<span>Cloudflare 发件需要 Workers Paid（$5/月）。没有开通的话，可以先在 <a href="#/settings/sending">发件服务</a> 填写 Resend API Key，开通发件时会自动改用 Resend。</span></div>`
+        ? `<div class="notice info">${icon("info")}<span>Workers Free 账户的 Cloudflare 发件只能发给 Cloudflare 里已验证的目标地址，发给任意地址需要 Workers Paid（$5/月）。没有开通的话，可以先在 <a href="#/settings/sending">发件服务</a> 填写 Resend API Key，开通发件时会自动改用 Resend。</span></div>`
         : ""
     }
   </div>`;

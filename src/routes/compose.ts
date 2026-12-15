@@ -435,8 +435,9 @@ export async function runScheduled(env: Env): Promise<number> {
       await env.DB.prepare("UPDATE scheduled SET status = 'sent' WHERE id = ?").bind(r.id).run();
     } catch (e: any) {
       const msg = String(e?.message ?? e).slice(0, 300);
-      // 限流、额度这类暂时性错误（发件服务明确没有收下）：5 分钟后自动重试，最多 3 次
-      if (e instanceof SendError && e.failover && r.attempts < MAX_ATTEMPTS) {
+      // 限流、额度这类暂时性错误（发件服务明确没有收下）：5 分钟后自动重试，最多 3 次。
+      // Workers Free 不能发给未验证地址：重试也一样，直接标为失败
+      if (e instanceof SendError && e.failover && e.code !== "E_RECIPIENT_PLAN_RESTRICTED" && r.attempts < MAX_ATTEMPTS) {
         await env.DB.prepare("UPDATE scheduled SET status = 'pending', send_at = ?, error = ? WHERE id = ?").bind(now() + 300, msg, r.id).run();
       } else {
         await env.DB.prepare("UPDATE scheduled SET status = 'failed', error = ? WHERE id = ?").bind(msg, r.id).run();
