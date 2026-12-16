@@ -131,6 +131,26 @@ describe("列表与阅读", () => {
     await page.context().close();
   });
 
+  test("垃圾邮件列表里单行的永久删除：先确认，真正删掉，提示正确", async () => {
+    await deliver(mail({ to: HR, subject: "单行删除的垃圾" }), HR);
+    const page = await open();
+    const [{ thread_id: tid }] = sql("SELECT thread_id FROM messages WHERE subject = '单行删除的垃圾'");
+    await page.evaluate(
+      (tid) => fetch("/api/threads/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threadIds: [tid], action: "spam" }) }),
+      tid,
+    );
+    await page.goto(BASE + "/#/spam");
+    const row = page.locator(".row", { hasText: "单行删除的垃圾" });
+    await row.hover();
+    await row.locator('[data-act="delete_spam"]').click();
+    await page.locator(".modal .btn.danger-solid", { hasText: "永久删除" }).click();
+    await page.waitForSelector(".toast", { hasText: "已永久删除" });
+    assert.equal(await page.locator(".toast", { hasText: "undefined" }).count(), 0);
+    await row.waitFor({ state: "detached" });
+    assert.equal(sql("SELECT COUNT(*) AS n FROM messages WHERE subject = '单行删除的垃圾'")[0].n, 0);
+    await page.context().close();
+  });
+
   test("焦点在侧栏链接上按回车，打开的是链接，不是第一封邮件", async () => {
     const page = await open();
     await page.focus('.sidebar a[href="#/sent"]');

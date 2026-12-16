@@ -270,9 +270,11 @@ messages.get("/messages/:id/body", async (c) => {
 
 // ---------- 整理操作 ----------
 
-type Action =
-  | "read" | "unread" | "star" | "unstar" | "archive" | "unarchive" | "trash" | "restore" | "delete" | "purge_spam"
-  | "spam" | "notspam" | "snooze" | "unsnooze" | "label" | "unlabel";
+const ACTIONS = [
+  "read", "unread", "star", "unstar", "archive", "unarchive", "trash", "restore", "delete", "purge_spam",
+  "spam", "notspam", "snooze", "unsnooze", "label", "unlabel",
+] as const;
+type Action = (typeof ACTIONS)[number];
 
 async function visibleThreads(env: Env, s: Session, ids: string[]): Promise<string[]> {
   if (s.scope.all) return ids;
@@ -374,6 +376,8 @@ async function threadAction(env: Env, s: Session, threadIds: string[], action: A
 
 messages.post("/threads/action", async (c) => {
   const body = await c.req.json<{ threadIds: string[]; action: Action; until?: number; labelId?: string; blockSender?: boolean }>();
+  // 不认识的操作直接报错，不要什么都没做还返回成功
+  if (!ACTIONS.includes(body.action)) return c.json({ error: "未知操作" }, 400);
   await threadAction(c.env, c.get("session"), (body.threadIds ?? []).slice(0, 1000), body.action, body);
   return c.json({ ok: true });
 });
