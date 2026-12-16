@@ -29,15 +29,43 @@ function chatInput(model: string, messages: ChatMessage[], maxTokens: number) {
   return model === AI_MODEL_PAID ? { ...input, reasoning_effort: "none" } : input;
 }
 
-export async function runChat(env: Env, messages: ChatMessage[], maxTokens: number): Promise<any> {
+// Workers AI 偶尔会长时间不返回：每次调用都有总时限（付费模型失败后改用免费模型，两次合计不超过时限）
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+export class AiTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Workers AI did not respond within ${Math.round(ms / 1000)}s`);
+  }
+}
+
+async function withDeadline<T>(deadline: number, ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new AiTimeoutError(ms);
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ctrl.abort();
+      reject(new AiTimeoutError(ms));
+    }, left);
+  });
+  try {
+    return await Promise.race([run(ctrl.signal), timeout]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export async function runChat(env: Env, messages: ChatMessage[], maxTokens: number, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<any> {
   const ai = env.AI!;
+  const deadline = Date.now() + timeoutMs;
   if (Date.now() >= paidUnavailableUntil) {
     try {
-      return await ai.run(AI_MODEL_PAID as any, chatInput(AI_MODEL_PAID, messages, maxTokens) as any);
+      return await withDeadline(deadline, timeoutMs, (signal) => ai.run(AI_MODEL_PAID as any, chatInput(AI_MODEL_PAID, messages, maxTokens) as any, { signal }));
     } catch (e) {
       if (!needsFreeModel(e)) throw e;
       paidUnavailableUntil = Date.now() + RETRY_PAID_MS;
     }
   }
-  return ai.run(AI_MODEL_FREE as any, chatInput(AI_MODEL_FREE, messages, maxTokens) as any);
+  return withDeadline(deadline, timeoutMs, (signal) => ai.run(AI_MODEL_FREE as any, chatInput(AI_MODEL_FREE, messages, maxTokens) as any, { signal }));
 }

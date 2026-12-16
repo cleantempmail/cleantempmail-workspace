@@ -79,8 +79,11 @@ api.route("/", system);
 
 api.get("/domains", async (c) => {
   const s = c.get("session");
+  // 每个域名的邮件数：一次 GROUP BY 汇总（之前每个域名各跑一次子查询）
   const { results } = await c.env.DB.prepare(
-    `SELECT d.*, (SELECT COALESCE(SUM(total), 0) FROM mailbox_stats m WHERE m.domain = d.name) AS message_count FROM domains d ORDER BY d.name`,
+    `SELECT d.*, COALESCE(m.n, 0) AS message_count FROM domains d
+     LEFT JOIN (SELECT domain, SUM(total) AS n FROM mailbox_stats GROUP BY domain) m ON m.domain = d.name
+     ORDER BY d.name`,
   ).all<any>();
   // 成员只看到被授权的域名（以及被单独授权地址所在的域名）
   return c.json(s.scope.all ? results : results.filter((d) => canUseDomain(s.scope, d.name) || s.scope.addresses.some((a) => a.endsWith("@" + d.name))));
@@ -153,6 +156,13 @@ async function trustedSenders(env: AppEnv["Bindings"]): Promise<string[]> {
   return JSON.parse((await getSetting(env, "pref_trusted_senders")) ?? "[]");
 }
 
+// 信任的发件人：邮箱地址或域名，小写，最长 254 个字符
+const DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/;
+function trustedSenderEntry(v: unknown): string | null {
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  return s.length <= 254 && (isEmail(s) || DOMAIN_RE.test(s)) ? s : null;
+}
+
 api.get("/settings", async (c) => {
   const admin = c.get("session").role === "admin";
   const [st, tokenScope] = await Promise.all([
@@ -208,9 +218,11 @@ api.put("/settings", async (c) => {
     await setSetting(c.env, "system_from", v);
   }
   if (body.trustSender || body.untrustSender) {
+    const add = body.trustSender ? trustedSenderEntry(body.trustSender) : null;
+    if (body.trustSender && !add) return c.json({ error: "信任的发件人必须是邮箱地址或域名" }, 400);
     const list = new Set(await trustedSenders(c.env));
-    if (body.trustSender) list.add(body.trustSender.toLowerCase());
-    if (body.untrustSender) list.delete(body.untrustSender.toLowerCase());
+    if (add) list.add(add);
+    if (body.untrustSender) list.delete(String(body.untrustSender).trim().toLowerCase());
     await setSetting(c.env, "pref_trusted_senders", JSON.stringify([...list].slice(-1000)));
   }
   return c.json({ ok: true });

@@ -50,30 +50,70 @@ function cleanMessage(buf) {
   return out.subarray(0, end);
 }
 
+// 把若干块拼成一整块（只复制一次）
+function join(parts, last) {
+  let n = last.length;
+  for (const p of parts) n += p.length;
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  out.set(last, o);
+  return out;
+}
+
+// 分隔行这一行是否已经读全（lineAt 最多看 200 个字节）
+function lineComplete(buf, i) {
+  if (buf.length - i >= 200) return true;
+  for (let j = i; j < buf.length; j++) if (buf[j] === 10) return true;
+  return false;
+}
+
+// 留在缓冲里和下一块拼接的尾巴：跨块的 "\nFrom "，以及判断它前面是否空行要用的两个字节
+const KEEP = FROM.length + 2;
+
 export async function* mboxMessages(file) {
   const reader = file.stream().getReader();
-  let pending = new Uint8Array(0);
+  // 当前这封邮件里已经检查过、不含分隔行的部分：先按块存着，找到下一个分隔行时一次拼起来。
+  // 不在每读一块时把整封邮件复制一遍（几十 MB 的邮件会变成 O(n²)）
+  let parts = [];
+  let buf = new Uint8Array(0); // 还没检查完的部分
   let scan = 0;
   for (;;) {
     const { value, done } = await reader.read();
-    if (value) pending = concat(pending, value);
+    if (value?.length) buf = concat(buf, value);
+    let wait = -1; // 候选分隔行那一行还没读全：等下一块再判断
     for (;;) {
-      const i = indexOfSeq(pending, FROM, scan);
+      const i = indexOfSeq(buf, FROM, scan);
       if (i < 0) {
-        scan = Math.max(0, pending.length - FROM.length);
+        scan = Math.max(scan, buf.length - FROM.length);
         break;
       }
-      const blankBefore = i > 0 && (pending[i - 1] === 10 || (pending[i - 1] === 13 && pending[i - 2] === 10));
-      if (blankBefore || SEP_LINE.test(lineAt(pending, i + 1))) {
-        const msg = cleanMessage(pending.subarray(0, i));
+      const blankBefore = i > 0 && (buf[i - 1] === 10 || (buf[i - 1] === 13 && buf[i - 2] === 10));
+      if (!blankBefore && !done && !lineComplete(buf, i + 1)) {
+        wait = i;
+        break;
+      }
+      if (blankBefore || SEP_LINE.test(lineAt(buf, i + 1))) {
+        const msg = cleanMessage(join(parts, buf.subarray(0, i)));
+        parts = [];
         if (msg.length) yield msg;
-        pending = pending.subarray(i + 1);
+        buf = buf.subarray(i + 1);
         scan = 1;
       } else scan = i + 1;
     }
     if (done) break;
+    // 检查过的部分移进 parts，缓冲里只留一小段尾巴
+    const keepFrom = wait >= 0 ? Math.max(0, wait - 2) : Math.max(0, buf.length - KEEP);
+    if (keepFrom > 0) {
+      parts.push(buf.subarray(0, keepFrom));
+      buf = buf.subarray(keepFrom);
+      scan = wait >= 0 ? wait - keepFrom : Math.max(0, scan - keepFrom);
+    }
   }
-  const last = cleanMessage(pending);
+  const last = cleanMessage(join(parts, buf));
   if (last.length) yield last;
 }
 

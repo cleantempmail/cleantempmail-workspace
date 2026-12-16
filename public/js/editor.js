@@ -143,9 +143,11 @@ export function createEditor({ html = "", placeholder = "", onChange, onFiles })
       wrap.querySelector(`[data-cmd="${cmd}"]`)?.classList.toggle("on", on);
     }
   };
-  document.addEventListener("selectionchange", () => {
+  // 监听挂在 document 上：编辑器不用了要调用 destroy() 移除，否则整个编辑器（含引用的原邮件）都释放不掉
+  const onSelection = () => {
     if (document.activeElement === area) updateState();
-  });
+  };
+  document.addEventListener("selectionchange", onSelection);
 
   area.addEventListener("input", changed);
   // 点击正文空白处时，如果下面是签名或引用，把光标放到开头的空行，而不是签名后面
@@ -202,6 +204,9 @@ export function createEditor({ html = "", placeholder = "", onChange, onFiles })
       changed();
     },
     isEmpty: () => !area.textContent.trim(),
+    destroy() {
+      document.removeEventListener("selectionchange", onSelection);
+    },
     focus(atStart = true) {
       area.focus();
       const r = document.createRange();

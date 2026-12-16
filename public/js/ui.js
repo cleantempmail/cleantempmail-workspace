@@ -102,11 +102,12 @@ export function modal({ title, body, actions = [], wide = false, onClose, classN
 }
 
 // checkbox: { label, checked }，关闭时把勾选结果写回 checkbox.checked
-export function confirmDialog({ title, message, confirmLabel = "确定", danger = false, checkbox = null }) {
+// message 默认按纯文本显示；确实要带格式（<br>、分句的 <span> 等）时传 html: true，并自行转义其中的用户数据
+export function confirmDialog({ title, message, html = false, confirmLabel = "确定", danger = false, checkbox = null }) {
   return new Promise((resolve) => {
     const m = modal({
       title,
-      body: `<p class="dialog-text">${message}</p>${
+      body: `<p class="dialog-text">${html ? message : esc(message)}</p>${
         checkbox ? `<label class="dialog-check"><input type="checkbox" ${checkbox.checked ? "checked" : ""} /><span>${esc(checkbox.label)}</span></label>` : ""
       }`,
       actions: [

@@ -23,18 +23,25 @@ export function peopleText(...parts: (string | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ").replace(/[<>"\[\]{}]/g, " ");
 }
 
+// 至少有一个字母、数字或中日韩文字。纯标点（"-"、"–"）在 FTS5 里分词后什么都不剩，
+// 和其他词用 AND 连起来会让整个查询一条都匹配不到，所以直接丢掉
+const HAS_WORD = /[\p{L}\p{N}]/u;
+
 // 把一个词变成 FTS5 查询片段
 function ftsTerm(term: string): string | null {
   const t = term.replace(/["*^:()]/g, " ").trim();
-  if (!t) return null;
+  if (!t || !HAS_WORD.test(t)) return null;
   if (HAS_CJK.test(t)) return `"${ftsText(t)}"`;
   // 英文/数字：前缀匹配，每个单词都要出现
-  return t
+  const words = t
     .split(/\s+/)
-    .filter(Boolean)
-    .map((w) => `"${w}"*`)
-    .join(" ");
+    .filter((w) => HAS_WORD.test(w))
+    .map((w) => `"${w}"*`);
+  return words.length ? words.join(" ") : null;
 }
+
+// 和 SQLite 的 lower() 一致：只转换 ASCII 字母（LIKE 的大小写不敏感也只针对 ASCII）
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 
 export interface ParsedSearch {
   fts: string | null; // FTS5 MATCH 表达式
@@ -57,9 +64,11 @@ export function parseSearch(q: string): ParsedSearch {
     if (key) {
       const k = key.toLowerCase();
       const v = val.toLowerCase();
-      if (k === "from") (out.where.push("(lower(from_addr) LIKE ? OR from_name LIKE ?)"), out.args.push(`%${v}%`, `%${val}%`));
-      else if (k === "to") (out.where.push("(lower(to_addrs) LIKE ? OR lower(cc_addrs) LIKE ? OR mailbox LIKE ?)"), out.args.push(`%${v}%`, `%${v}%`, `%${v}%`));
-      else if (k === "subject") (out.where.push("subject LIKE ?"), out.args.push(`%${val}%`));
+      // 用 instr 而不是 LIKE：D1 的 LIKE 模式最长 50 字节，长一点的地址或主题会直接报错；instr 也不会把 % _ 当通配符
+      // （地址入库时已经转成小写，用 v；显示名和主题与原来的 LIKE 一样只忽略 ASCII 大小写）
+      if (k === "from") (out.where.push("(instr(lower(from_addr), ?) > 0 OR instr(lower(from_name), ?) > 0)"), out.args.push(v, asciiLower(val)));
+      else if (k === "to") (out.where.push("(instr(lower(to_addrs), ?) > 0 OR instr(lower(cc_addrs), ?) > 0 OR instr(lower(mailbox), ?) > 0)"), out.args.push(v, v, v));
+      else if (k === "subject") (out.where.push("instr(lower(subject), ?) > 0"), out.args.push(asciiLower(val)));
       else if (k === "has" && /^(attachment|附件|file)$/.test(v)) out.where.push("has_attachments = 1");
       else if (k === "is" && /^(unread|未读)$/.test(v)) out.where.push("folder = 'inbox' AND is_read = 0");
       else if (k === "is" && /^(starred|星标)$/.test(v)) out.where.push("starred = 1");

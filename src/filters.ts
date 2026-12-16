@@ -28,10 +28,19 @@ export function parseAuth(headers: Headers): AuthResult {
   return out;
 }
 
-export async function blocklistAction(env: Env, from: string): Promise<"spam" | "reject" | null> {
-  const a = from.toLowerCase();
-  const row = await env.DB.prepare("SELECT action FROM blocklist WHERE pattern IN (?, ?) ORDER BY action = 'reject' DESC LIMIT 1")
-    .bind(a, "@" + domainOf(a))
+// 屏蔽名单里存的是小写的完整地址或 "@域名"。传入多个地址时（信封发件人 + 信头 From）任意一个命中即可，reject 优先
+export async function blocklistAction(env: Env, from: string | string[]): Promise<"spam" | "reject" | null> {
+  const patterns = new Set<string>();
+  for (const f of Array.isArray(from) ? from : [from]) {
+    const a = f.trim().toLowerCase();
+    if (!a.includes("@")) continue;
+    patterns.add(a);
+    patterns.add("@" + domainOf(a));
+  }
+  if (!patterns.size) return null;
+  const list = [...patterns];
+  const row = await env.DB.prepare(`SELECT action FROM blocklist WHERE pattern IN (${list.map(() => "?").join(", ")}) ORDER BY action = 'reject' DESC LIMIT 1`)
+    .bind(...list)
     .first<{ action: "spam" | "reject" }>();
   return row?.action ?? null;
 }
@@ -117,6 +126,9 @@ export async function bumpRuleHits(env: Env, ids: string[]): Promise<void> {
 
 // ---------- AI 垃圾邮件判定（可选，默认关闭） ----------
 
+// 收信时同步等待判定结果：最多等 8 秒，超时或出错都按正常邮件处理（不能因为 AI 慢把收信拖垮）
+const AI_SPAM_TIMEOUT_MS = 8000;
+
 export async function aiIsSpam(env: Env, m: { from: string; subject: string; text: string }): Promise<boolean> {
   if (!env.AI || (await getSetting(env, "pref_ai_spam")) !== "1") return false;
   try {
@@ -131,6 +143,7 @@ export async function aiIsSpam(env: Env, m: { from: string; subject: string; tex
         { role: "user", content: `From: ${m.from}\nSubject: ${m.subject}\n\n${m.text.slice(0, 1500)}` },
       ],
       6,
+      AI_SPAM_TIMEOUT_MS,
     );
     const ch = res?.choices?.[0];
     const out = String(res?.response || ch?.message?.content || ch?.message?.reasoning_content || "").trim().toUpperCase();

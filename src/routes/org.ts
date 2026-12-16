@@ -130,15 +130,24 @@ org.put("/members/:id", requireAdmin, async (c) => {
   if (!isEmail(email)) return c.json({ error: "邮箱地址无效" }, 400);
   const scope = parseScope(JSON.stringify(m.scope ?? {}));
   if (!scope.all && !scope.domains.length && !scope.addresses.length) return c.json({ error: "请至少授权一个域名或地址" }, 400);
+  const id = c.req.param("id");
+  const before = await c.env.DB.prepare("SELECT email FROM members WHERE id = ?").bind(id).first<{ email: string }>();
   try {
     await c.env.DB.prepare(
       `INSERT INTO members (id, email, name, scope, disabled, created_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET email = excluded.email, name = excluded.name, scope = excluded.scope, disabled = excluded.disabled`,
-    ).bind(c.req.param("id"), email, m.name?.trim() || null, JSON.stringify(scope), m.disabled ? 1 : 0, now()).run();
+    ).bind(id, email, m.name?.trim() || null, JSON.stringify(scope), m.disabled ? 1 : 0, now()).run();
   } catch {
     return c.json({ error: "这个邮箱已经是成员了" }, 409);
   }
-  if (m.disabled) await c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind("member:" + c.req.param("id")).run();
+  // 停用：退出所有会话。改了邮箱：旧邮箱收到的登录链接 / 邀请和已登录的会话都作废（旧邮箱可能已经不归这个人了）
+  const emailChanged = Boolean(before && before.email !== email);
+  if (m.disabled || emailChanged) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind("member:" + id),
+      ...(emailChanged ? [c.env.DB.prepare("DELETE FROM login_tokens WHERE member_id = ?").bind(id)] : []),
+    ]);
+  }
   return c.json({ ok: true });
 });
 
