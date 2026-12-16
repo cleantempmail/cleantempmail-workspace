@@ -6,7 +6,7 @@ import { finalizeStale, purgeMessages, retryBlobTrash } from "./mail";
 import { runScheduled } from "./routes/compose";
 import { refreshPendingSending } from "./provision";
 import { refreshDelivery } from "./routes/org";
-import { backfillPending, backfillStep, reconcileStats, touch } from "./threads";
+import { backfillPending, backfillStep, reconcileStats, repairMissingThreads, touch } from "./threads";
 import { getSetting, logEventOnce, now, placeholders, setSetting } from "./util";
 import { blobs } from "./storage";
 
@@ -24,6 +24,7 @@ export async function everyMinute(env: Env): Promise<void> {
   if (sent) return;
 
   await purgeExpired(env).catch(guard(env, "purge", undefined));
+  await repairMissingThreads(env).catch(guard(env, "thread-repair", 0));
   await retryBlobTrash(env).catch(guard(env, "blob-trash", undefined));
   if (await backfillPending(env)) await backfillStep(env, 40).catch(guard(env, "backfill", undefined));
 
@@ -56,12 +57,14 @@ async function wakeSnoozed(env: Env): Promise<void> {
 }
 
 // 废纸篓和垃圾邮件超过 30 天的彻底删除：每分钟小批量，catch-all 垃圾邮件多也不会积压
+// 垃圾邮件按标为垃圾的时间（spam_at）算，不按收信时间：把一封旧邮件标为垃圾，不能下一分钟就被彻底删除。
+// spam_at 为空的（新版本上线前旧代码刚标的）不删，由每天的任务补上时间
 async function purgeExpired(env: Env): Promise<void> {
   const cutoff = now() - 30 * 86400;
   const trash = await env.DB.prepare("SELECT id FROM messages WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 40").bind(cutoff).all<{ id: string }>();
   let ids = trash.results.map((r) => r.id);
   if (ids.length < 40) {
-    const spam = await env.DB.prepare("SELECT id FROM messages WHERE spam = 1 AND deleted_at IS NULL AND created_at < ? LIMIT ?").bind(cutoff, 40 - ids.length).all<{ id: string }>();
+    const spam = await env.DB.prepare("SELECT id FROM messages WHERE spam = 1 AND deleted_at IS NULL AND spam_at < ? LIMIT ?").bind(cutoff, 40 - ids.length).all<{ id: string }>();
     ids = ids.concat(spam.results.map((r) => r.id));
   }
   if (ids.length) await purgeMessages(env, ids);
@@ -77,6 +80,9 @@ export async function daily(env: Env): Promise<void> {
 }
 
 async function dailyTasks(env: Env): Promise<void> {
+  // 没有标记时间的垃圾邮件（升级过程中旧代码标的）从现在开始计时，30 天后清理
+  await env.DB.prepare("UPDATE messages SET spam_at = ? WHERE spam = 1 AND deleted_at IS NULL AND spam_at IS NULL").bind(now()).run();
+
   // 超过 7 天、且没有被草稿或定时发送引用的临时附件
   const [drafts, scheduled] = await Promise.all([
     env.DB.prepare("SELECT data FROM drafts").all<{ data: string }>(),

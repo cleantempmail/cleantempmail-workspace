@@ -2,7 +2,7 @@
 // 发送"空推送"（只需 VAPID 签名，无需加密正文），Service Worker 收到后自己拉取最新邮件生成通知。
 import type { Env } from "./env";
 import { canUseAddress, parseScope } from "./scope";
-import { b64url, decrypt, encrypt, getSetting, getSettings, now, setSetting } from "./util";
+import { b64url, decrypt, domainOf, encrypt, getSetting, getSettings, now, setSetting } from "./util";
 
 async function vapidKeys(env: Env): Promise<{ publicKey: string; privateKey: CryptoKey }> {
   const st = await getSettings(env, ["vapid_public", "vapid_private"]);
@@ -31,20 +31,48 @@ export async function vapidPublicKey(env: Env): Promise<string> {
   return (await vapidKeys(env)).publicKey;
 }
 
-async function vapidAuth(env: Env, endpoint: string, subject: string): Promise<string> {
-  const { publicKey, privateKey } = await vapidKeys(env);
+type VapidKeys = Awaited<ReturnType<typeof vapidKeys>>;
+
+async function vapidAuth(keys: VapidKeys, endpoint: string, subject: string): Promise<string> {
+  const { publicKey, privateKey } = keys;
   const enc = (o: object) => b64url(new TextEncoder().encode(JSON.stringify(o)));
   const unsigned = `${enc({ typ: "JWT", alg: "ES256" })}.${enc({ aud: new URL(endpoint).origin, exp: now() + 12 * 3600, sub: subject })}`;
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, new TextEncoder().encode(unsigned));
   return `vapid t=${unsigned}.${b64url(sig)}, k=${publicKey}`;
 }
 
+// VAPID 的 sub 必须是推送服务能联系到的 mailto: 或 https: 地址（Apple 拒收 mailto:admin@localhost 这类无效地址）。
+// 依次用：系统发件地址、管理员邮箱、本站地址、收件域名的 postmaster
+async function vapidSubject(env: Env, mailbox: string, origin: string | null): Promise<string> {
+  const st = await getSettings(env, ["system_from", "owner_email"]);
+  const email = st.system_from || st.owner_email;
+  if (email) return `mailto:${email}`;
+  if (origin) {
+    try {
+      const u = new URL(origin);
+      if (u.protocol === "https:") return u.origin;
+    } catch {}
+  }
+  return `mailto:postmaster@${domainOf(mailbox)}`;
+}
+
+// 推送服务偶尔会卡住：每个请求最多等 10 秒
+const PUSH_TIMEOUT_MS = 10_000;
+
 // 给能看到这封邮件的用户推送
 export async function notifyNewMail(env: Env, mailbox: string, origin: string | null): Promise<void> {
   const { results } = await env.DB.prepare("SELECT endpoint, user_id FROM push_subs").all<{ endpoint: string; user_id: string }>();
   if (!results.length) return;
   const memberScopes = new Map<string, ReturnType<typeof parseScope> | null>();
-  const subject = `mailto:${(await getSetting(env, "system_from")) ?? "admin@" + (origin ? new URL(origin).hostname : "localhost")}`;
+  // 密钥和签名在循环外准备：同一个推送服务（按 origin）的订阅共用一个签名
+  const [keys, subject] = await Promise.all([vapidKeys(env), vapidSubject(env, mailbox, origin)]);
+  const auths = new Map<string, Promise<string>>();
+  const authFor = (endpoint: string) => {
+    const aud = new URL(endpoint).origin;
+    let p = auths.get(aud);
+    if (!p) auths.set(aud, (p = vapidAuth(keys, endpoint, subject)));
+    return p;
+  };
   await Promise.all(
     results.map(async (s) => {
       if (s.user_id.startsWith("member:")) {
@@ -58,7 +86,8 @@ export async function notifyNewMail(env: Env, mailbox: string, origin: string | 
       try {
         const res = await fetch(s.endpoint, {
           method: "POST",
-          headers: { TTL: "86400", Urgency: "high", Authorization: await vapidAuth(env, s.endpoint, subject), "Content-Length": "0" },
+          headers: { TTL: "86400", Urgency: "high", Authorization: await authFor(s.endpoint), "Content-Length": "0" },
+          signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
         });
         if (res.status === 404 || res.status === 410) await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(s.endpoint).run();
       } catch {}

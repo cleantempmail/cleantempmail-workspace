@@ -201,30 +201,36 @@ export async function openComposer(prefill = {}, opts = {}) {
       current.restore();
       return;
     }
-    await current.close({ save: true, quiet: true });
+    // 换成新的写信窗口：原来写了一半的内容存进草稿，并提示一下，可以直接回去接着写
+    const prev = await current.close({ save: true, quiet: true });
+    if (prev) {
+      toast(prev.saved ? "原来正在写的邮件已存为草稿" : "原来正在写的邮件没能存为草稿", {
+        type: prev.saved ? "info" : "error",
+        action: { label: "继续编辑", onClick: () => openComposer(prev.prefill) },
+      });
+    }
   }
   // 回复方式可在设置里改成弹出窗口
   const mount = opts.mount?.isConnected && innerWidth >= 760 && prefs.get("replyMode", "window") === "inline" ? opts.mount : null;
   current = new Composer(prefill, { mount });
 }
 
-// 阅读区重新渲染后，把内嵌的回复框放回新的位置（同一会话）；
-// 换了会话、或阅读区要隐藏（slot 为 null）时，写过内容的转成浮动窗口，没写过的直接收起
+// 阅读区每次重新渲染（或要隐藏）时由阅读区 / 路由调用：slot 是新的回复位置，threadId 是阅读区现在显示的会话。
+// 同一会话：把内嵌的回复框放回新位置（slot 为 null 表示会话还在加载，先留着，加载完再放回）；
+// 换了会话、或阅读区要隐藏（threadId 为 null）时，写过内容的转成浮动窗口，没写过的直接收起
 export function reattachInline(slot, threadId) {
   if (!current?.mount) return;
   if (slot && current.el.parentElement === slot) return;
-  if (slot && current.threadId && current.threadId === threadId) {
-    slot.appendChild(current.el);
-    current.mount = slot;
+  if (current.threadId && current.threadId === threadId) {
+    if (slot) {
+      slot.appendChild(current.el);
+      current.mount = slot;
+    }
     return;
   }
   if (current.touched && !current.isEmpty()) current.popOut();
   else current.destroy();
 }
-// 阅读区被整个替换（例如切到设置页）时也不能丢掉正在写的回复
-new MutationObserver(() => {
-  if (current?.mount && !current.el.isConnected) queueMicrotask(() => reattachInline(null, null));
-}).observe(document.documentElement, { childList: true, subtree: true });
 
 class Composer {
   constructor(p, { mount = null } = {}) {
@@ -646,7 +652,9 @@ class Composer {
     document.body.appendChild(this.el);
     this.el.classList.add("show");
   }
+  // 存了草稿时返回 { saved, prefill }：saved 表示是否保存成功，prefill 可以用来重新打开这封邮件
   async close({ save = true, quiet = false } = {}) {
+    let result = null;
     if (save && this.touched && !this.isEmpty()) {
       // 还有附件在上传：等它们完成再存草稿，否则草稿里会缺附件
       const pending = this.state.attachments.filter((a) => a.status === "uploading");
@@ -659,12 +667,15 @@ class Composer {
       }
       this.dirty = true;
       await this.saveDraft({ force: true });
+      result = { saved: !this.dirty, prefill: { ...this.payload(), draftId: this.state.draftId, updated_at: this.savedAt, threadId: this.threadId } };
       if (!quiet) toast("已保存到草稿");
     }
     this.destroy();
+    return result;
   }
   destroy() {
     this.destroyed = true;
+    this.editor?.destroy();
     this.el.classList.remove("show");
     const el = this.el;
     setTimeout(() => el.remove(), 180);
@@ -846,22 +857,38 @@ class Composer {
     }
 
     const delay = prefs.get("undoSeconds", 5);
-    const job = { body, started: false, cancelled: false };
+    const job = { body, started: false, cancelled: false, held: null };
+    // 关页面时浏览器只允许发出 64 KB 以内的请求（keepalive）。正文较大（比如带长引用的回复）时，
+    // 先把邮件交给服务端代管撤销倒计时：倒计时内关掉页面，服务端稍后照样发出
+    if (delay > 0 && new Blob([JSON.stringify(body)]).size > KEEPALIVE_MAX) {
+      try {
+        job.held = (await api("/send", { body: { ...body, hold: delay } })).held;
+      } catch (e) {
+        toast(`发送失败：${e.message}`, { type: "error", action: { label: "重新编辑", onClick: () => openComposer(snapshot) } });
+        return;
+      }
+    }
     pendingSends.add(job);
     const doSend = async () => {
       if (job.cancelled || job.started) return;
       job.started = true;
       const t = toast("正在发送…", { type: "loading", duration: 0 });
       try {
-        const r = await api("/send", { body });
+        const r = job.held ? await api(`/scheduled/${job.held}/send`, { method: "POST" }) : await api("/send", { body });
         t.close();
+        if (r.queued) {
+          toast("邮件正在后台发送，稍后可在「已发送」中查看", { type: "info" });
+          emit("drafts:changed");
+          return;
+        }
         toast(r.warning || "邮件已发送", {
           type: r.warning ? "info" : "success",
           action: r.threadId ? { label: "查看", onClick: () => navigate("sent", null, r.threadId) } : undefined,
         });
         // 主发件服务出问题、自动改用了备用服务
         if (r.via) toast(r.via, { type: "info", duration: 8000 });
-        emit("mail:changed");
+        // 只影响这封邮件所在的会话：其他打开着的会话不用重新加载
+        emit("mail:changed", { threadIds: r.threadId ? [r.threadId] : [] });
         emit("drafts:changed");
       } catch (e) {
         t.close();
@@ -876,10 +903,14 @@ class Composer {
         duration: delay * 1000,
         action: {
           label: "撤销",
-          onClick: () => {
+          onClick: async () => {
             if (job.started) return toast("已经在发送了，无法撤销", { type: "error" });
             job.cancelled = true;
             pendingSends.delete(job);
+            // 服务端代管的：取消那条定时发送。取消失败说明已经在发送了
+            if (job.held && !(await api(`/scheduled/${job.held}`, { method: "DELETE" }).catch(() => null))) {
+              return toast("已经在发送了，无法撤销", { type: "error" });
+            }
             openComposer(snapshot);
           },
         },
@@ -893,16 +924,19 @@ class Composer {
   }
 }
 
-// 撤销倒计时中的发送：关闭/刷新页面时立即发出，而不是悄悄丢掉
+// 撤销倒计时中的发送：关闭/刷新页面时立即发出，而不是悄悄丢掉。
+// keepalive 请求合计不能超过 64 KB，超过的在点发送时就交给了服务端代管（job.held），这里不用管
+const KEEPALIVE_MAX = 60_000;
 const pendingSends = new Set();
 window.addEventListener("pagehide", () => {
   for (const job of pendingSends) {
-    if (job.started || job.cancelled) continue;
+    if (job.started || job.cancelled || job.held) continue;
     job.started = true;
-    fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.body), keepalive: true });
+    fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.body), keepalive: true }).catch(() => {});
   }
 });
-export const hasPendingSends = () => [...pendingSends].some((j) => !j.started && !j.cancelled);
+// 服务端代管的邮件关掉页面也会发出，不用拦着
+export const hasPendingSends = () => [...pendingSends].some((j) => !j.started && !j.cancelled && !j.held);
 
 // 统一的邮件外观（收件方看到的样式）
 function wrapHtml(html) {

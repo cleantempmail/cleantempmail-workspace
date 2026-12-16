@@ -19,10 +19,15 @@ export interface Outgoing {
   messageId?: string; // 自己生成的 Message-ID（Resend 发件时带上；Cloudflare 会返回它自己的）
 }
 
+// 显示名去掉换行和其他控制字符（防止信头注入），两个发件服务共用
+export function cleanDisplayName(name: string | undefined | null): string {
+  return (name ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
 // RFC 5322：显示名里有逗号、分号、引号等特殊字符时必须加引号
 export function formatAddress(name: string | undefined, email: string): string {
-  if (!name) return email;
-  const clean = name.replace(/[\r\n]/g, " ").trim();
+  const clean = cleanDisplayName(name);
+  if (!clean) return email;
   if (/^[\w\u00c0-\uffff .'-]+$/.test(clean) && !/[,;:<>@"()\[\]\\]/.test(clean)) return `${clean} <${email}>`;
   return `"${clean.replace(/(["\\])/g, "\\$1")}" <${email}>`;
 }
@@ -68,9 +73,10 @@ export async function resendKey(env: Env): Promise<string | null> {
 
 export async function sendVia(env: Env, provider: Provider, m: Outgoing): Promise<string | null> {
   if (provider === "cloudflare") {
+    const fromName = cleanDisplayName(m.from.name);
     try {
       const res = await env.EMAIL.send({
-        from: m.from.name ? { email: m.from.email, name: m.from.name } : m.from.email,
+        from: fromName ? { email: m.from.email, name: fromName } : m.from.email,
         to: m.to,
         ...(m.cc.length ? { cc: m.cc } : {}),
         ...(m.bcc.length ? { bcc: m.bcc } : {}),

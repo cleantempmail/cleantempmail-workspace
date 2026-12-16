@@ -199,7 +199,9 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env, 
   if (addrRow?.blocked) return reject("Address disabled");
 
   const envelopeFrom = message.from.toLowerCase();
-  const block = await blocklistAction(env, envelopeFrom);
+  // 屏蔽名单同时查信封发件人和信头 From：「屏蔽发件人」存的是信头 From，
+  // 群发邮件的信封发件人通常是每封都不同的退信地址（VERP），只查信封地址等于没屏蔽
+  const block = await blocklistAction(env, [envelopeFrom, headerFrom(message.headers, envelopeFrom).address]);
   if (block === "reject") return reject("Sender blocked");
 
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
@@ -267,12 +269,13 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     threadId = await resolveThread(env, rcpt, [...parseRefs(hInReplyTo), ...parseRefs(hRefs)], hSubject, [hFrom.address]);
     const ins = await env.DB.prepare(
       `INSERT OR IGNORE INTO messages (id, folder, mailbox, domain, from_addr, from_name, to_addrs, subject, snippet, message_id, in_reply_to, refs,
-         thread_id, has_attachments, size, is_read, spam, auth, parse_error, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 0, ?, ?, ?, ?, 'pending', ?) RETURNING rowid`,
+         thread_id, has_attachments, size, is_read, spam, spam_at, auth, parse_error, created_at, ingested_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING rowid`,
     )
       .bind(
         id, folder, rcpt, domain, hFrom.address, hFrom.name, JSON.stringify([{ address: rcpt }]), hSubject, messageId, hInReplyTo, hRefs, threadId,
-        input.rawSize, folder === "sent" || input.markRead || preSpam ? 1 : 0, preSpam ? 1 : 0, JSON.stringify(auth), messageDate(hdr, input.source),
+        input.rawSize, folder === "sent" || input.markRead || preSpam ? 1 : 0, preSpam ? 1 : 0, preSpam ? now() : null, JSON.stringify(auth),
+        messageDate(hdr, input.source), now(),
       )
       .first<{ rowid: number }>();
     // 并发重投：另一份正在处理（id 相同，文件也是同一份）
@@ -337,7 +340,10 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     isBounce = 1;
     let orig: { id: string; thread_id: string } | null = null;
     if (bounce.originalMessageId) {
-      orig = await env.DB.prepare("SELECT id, thread_id FROM messages WHERE folder = 'sent' AND message_id = ?").bind(bounce.originalMessageId).first();
+      // 只在退信送达的这个地址里找：否则伪造一封退信发到地址 B，就能把地址 A 发出的邮件标为退信、并混进 A 的会话
+      orig = await env.DB.prepare("SELECT id, thread_id FROM messages WHERE folder = 'sent' AND message_id = ? AND mailbox = ? LIMIT 1")
+        .bind(bounce.originalMessageId, rcpt)
+        .first();
     }
     // LIKE 模式最长 50 字节（D1 限制），地址太长时用 instr 匹配
     if (!orig && bounce.recipient) {
@@ -372,12 +378,13 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
   stmts.push(
     env.DB.prepare(
       `UPDATE messages SET from_addr = ?, from_name = ?, reply_to = ?, to_addrs = ?, cc_addrs = ?, subject = ?, snippet = ?, in_reply_to = ?, refs = ?,
-         thread_id = ?, has_attachments = ?, is_read = ?, starred = ?, archived = ?, spam = ?, list_unsub = ?, is_bounce = ?, parse_error = ?, att_count = ?
+         thread_id = ?, has_attachments = ?, is_read = ?, starred = ?, archived = ?, spam = ?, spam_at = CASE WHEN ? THEN COALESCE(spam_at, ?) END,
+         list_unsub = ?, is_bounce = ?, parse_error = ?, att_count = ?
        WHERE id = ?`,
     ).bind(
       fromAddr, fromName, parsed?.replyTo?.[0]?.address?.toLowerCase() ?? null, addrList(parsed?.to ?? [{ address: rcpt }]), addrList(parsed?.cc), subject,
       snippetOf(text), inReplyTo, refs, threadId, realAttachments ? 1 : 0, isRead ? 1 : 0, actions.star ? 1 : 0, actions.archive ? 1 : 0, spam ? 1 : 0,
-      listUnsub, isBounce, parseError, attachments.length, id,
+      spam ? 1 : 0, now(), listUnsub, isBounce, parseError, attachments.length, id,
     ),
     addressUpsert(env, rcpt, domain),
     ftsStatement(env, rowid, {
@@ -413,10 +420,12 @@ function messageDate(h: Headers, source: IngestInput["source"]): number {
   return Number.isFinite(t) && t > 0 && t < Date.now() + 86400_000 ? Math.floor(t / 1000) : now();
 }
 
-// 中断在 pending 的邮件（大邮件超出 CPU 限制等）：2 分钟后由定时任务收尾，让它在列表里可见
+// 中断在 pending 的邮件（大邮件超出 CPU 限制等）：写入 2 分钟后由定时任务收尾，让它在列表里可见。
+// 按写入时间（ingested_at）判断：导入的邮件 created_at 是信头日期，按它判断会把正在导入的邮件标为超时。
+// 新版本上线前旧代码写入的记录没有 ingested_at，退回用 created_at
 export async function finalizeStale(env: Env): Promise<number> {
   const { results } = await env.DB.prepare(
-    "SELECT id, thread_id, mailbox, subject FROM messages WHERE parse_error = 'pending' AND created_at < ? LIMIT 20",
+    "SELECT id, thread_id, mailbox, subject FROM messages WHERE parse_error = 'pending' AND COALESCE(ingested_at, created_at) < ? LIMIT 20",
   ).bind(now() - 120).all<{ id: string; thread_id: string; mailbox: string; subject: string | null }>();
   if (!results.length) return 0;
   await env.DB.batch(
@@ -555,7 +564,8 @@ export async function deleteBlobs(env: Env, keys: string[]): Promise<void> {
     try {
       await blobs(env).delete(part);
     } catch {
-      for (const k of chunk(part, 90)) {
+      // 每个 key 占 2 个参数：每批 45 个，不超过 D1 每条语句 100 个绑定参数的上限
+      for (const k of chunk(part, 45)) {
         await env.DB.prepare(`INSERT OR IGNORE INTO blob_trash (key, created_at) VALUES ${k.map(() => "(?, ?)").join(",")}`)
           .bind(...k.flatMap((x) => [x, now()]))
           .run()

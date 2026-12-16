@@ -77,8 +77,6 @@ messages.get("/threads", async (c) => {
     const ma: unknown[] = [...ps.args];
     mw.push(ps.scope === "trash" ? "deleted_at IS NOT NULL" : ps.scope === "spam" ? `${live} AND spam = 1` : ps.scope === "all" ? "1=1" : `${live} AND spam = 0`);
     if (ps.folder) (mw.push("folder = ?"), ma.push(ps.folder));
-    // 常见词可能匹配几万封：只取最近匹配的 500 封
-    if (ps.fts) (mw.push("rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? ORDER BY rowid DESC LIMIT 500)"), ma.push(ps.fts));
     const ms = messageScopeSql(s.scope);
     mw.push(ms.sql);
     ma.push(...ms.args);
@@ -90,8 +88,19 @@ messages.get("/threads", async (c) => {
       sortCol = ps.scope === "trash" ? "t.trash_at" : "t.sort_at";
       where.push(ps.scope === "trash" ? "t.n_trash > 0" : "1=1");
     }
-    where.push(`t.thread_id IN (SELECT DISTINCT thread_id FROM messages WHERE ${mw.join(" AND ")})`);
-    args.push(...ma);
+    if (ps.fts) {
+      // 常见词可能匹配几万封：只取最近匹配的 500 封。权限范围、文件夹等条件放在 LIMIT 之前，
+      // 否则最近 500 封都在范围外时（成员、in:trash）结果会是空的。
+      // 按全文索引的 rowid 倒序逐条关联 messages，凑够 500 封就停；子查询只暴露 fts_rowid，其他条件里的列名都指向 messages
+      where.push(
+        `t.thread_id IN (SELECT thread_id FROM (SELECT rowid AS fts_rowid FROM messages_fts WHERE messages_fts MATCH ? ORDER BY rowid DESC) f
+           JOIN messages ON messages.rowid = f.fts_rowid WHERE ${mw.join(" AND ")} ORDER BY f.fts_rowid DESC LIMIT 500)`,
+      );
+      args.push(ps.fts, ...ma);
+    } else {
+      where.push(`t.thread_id IN (SELECT DISTINCT thread_id FROM messages WHERE ${mw.join(" AND ")})`);
+      args.push(...ma);
+    }
   }
   if (filter === "unread") where.push("t.unread > 0");
   if (filter === "starred") where.push("t.starred = 1");
@@ -114,8 +123,9 @@ messages.get("/threads", async (c) => {
   ).bind(...args).all<any>();
   const hasMore = results.length > PAGE;
   const rows = results.slice(0, PAGE);
-  if (!s.scope.all) await scopeSummaries(c.env, s, rows);
-  const threads = rows.map((r) => ({
+  // 翻页游标用过滤前的最后一行，被去掉的会话不影响下一页从哪里开始
+  const shown = s.scope.all ? rows : await scopeSummaries(c.env, s, rows);
+  const threads = shown.map((r) => ({
     thread_id: r.thread_id,
     id: r.last_id,
     folder: r.last_folder,
@@ -141,9 +151,10 @@ messages.get("/threads", async (c) => {
   return c.json({ threads, next: hasMore && last ? `${last.sort_key}:${last.thread_id}` : null });
 });
 
-// 团队成员：会话摘要（最新一封、未读数、参与人）只按权限范围内的邮件计算，不显示范围以外的邮件内容
-async function scopeSummaries(env: Env, s: Session, rows: any[]): Promise<void> {
-  if (!rows.length) return;
+// 团队成员：会话摘要（最新一封、未读数、参与人）只按权限范围内的邮件计算，不显示范围以外的邮件内容。
+// 范围内一封邮件都没有的会话（汇总过期等）整行去掉，不能带着原来的主题、摘要、参与人返回
+async function scopeSummaries(env: Env, s: Session, rows: any[]): Promise<any[]> {
+  if (!rows.length) return rows;
   const ms = messageScopeSql(s.scope);
   const { results } = await env.DB.prepare(
     `SELECT id, thread_id, folder, mailbox, from_addr, from_name, to_addrs, subject, snippet, created_at, is_read, spam, auth, is_bounce
@@ -151,10 +162,12 @@ async function scopeSummaries(env: Env, s: Session, rows: any[]): Promise<void> 
   ).bind(...rows.map((r) => r.thread_id), ...ms.args).all<any>();
   const by = new Map<string, any[]>();
   for (const m of results) (by.get(m.thread_id) ?? by.set(m.thread_id, []).get(m.thread_id)!).push(m);
+  const kept: any[] = [];
   for (const r of rows) {
     const msgs = by.get(r.thread_id) ?? [];
     const last = msgs[msgs.length - 1];
     if (!last) continue;
+    kept.push(r);
     const title = msgs.find((m) => !m.is_bounce && m.subject) ?? msgs[0];
     const people: { name: string; address: string; me: boolean }[] = [];
     for (const m of msgs) {
@@ -168,6 +181,7 @@ async function scopeSummaries(env: Env, s: Session, rows: any[]): Promise<void> 
       last_verified: last.folder === "inbox" && safeJson(last.auth)?.dmarc === "pass" ? 1 : 0,
     });
   }
+  return kept;
 }
 
 async function loadBody(env: Env, id: string): Promise<StoredBody> {
@@ -317,11 +331,13 @@ async function threadAction(env: Env, s: Session, threadIds: string[], action: A
           stmts.push(run(`INSERT OR IGNORE INTO blocklist (pattern, action, created_at)
             SELECT DISTINCT lower(from_addr), 'spam', ? FROM messages WHERE folder = 'inbox' AND ${inT} AND ${ms.sql}`, t));
         }
-        stmts.push(run(`UPDATE messages SET spam = 1, is_read = 1 WHERE folder = 'inbox' AND ${inT} AND ${ms.sql}`));
+        // spam_at：标为垃圾的时间，满 30 天才自动清理（已经是垃圾邮件的保留原来的时间）
+        stmts.push(run(`UPDATE messages SET spam = 1, is_read = 1, spam_at = CASE WHEN spam = 1 AND spam_at IS NOT NULL THEN spam_at ELSE ? END
+          WHERE folder = 'inbox' AND ${inT} AND ${ms.sql}`, t));
         break;
       case "notspam":
         stmts.push(run(`DELETE FROM blocklist WHERE pattern IN (SELECT lower(from_addr) FROM messages WHERE folder = 'inbox' AND spam = 1 AND ${inT} AND ${ms.sql})`));
-        stmts.push(run(`UPDATE messages SET spam = 0 WHERE ${inT} AND ${ms.sql}`));
+        stmts.push(run(`UPDATE messages SET spam = 0, spam_at = NULL WHERE ${inT} AND ${ms.sql}`));
         break;
       case "snooze":
         stmts.push(env.DB.prepare(`UPDATE threads SET snooze_until = ? WHERE ${inT}`).bind(opts.until ?? t + 3600, ...part));
@@ -374,8 +390,8 @@ messages.post("/messages/:id/action", async (c) => {
     unstar: "UPDATE messages SET starred = 0 WHERE id = ?",
     trash: `UPDATE messages SET deleted_at = ${now()} WHERE id = ?`,
     restore: "UPDATE messages SET deleted_at = NULL WHERE id = ?",
-    spam: "UPDATE messages SET spam = 1, is_read = 1 WHERE id = ? AND folder = 'inbox'",
-    notspam: "UPDATE messages SET spam = 0 WHERE id = ?",
+    spam: `UPDATE messages SET spam = 1, is_read = 1, spam_at = CASE WHEN spam = 1 AND spam_at IS NOT NULL THEN spam_at ELSE ${now()} END WHERE id = ? AND folder = 'inbox'`,
+    notspam: "UPDATE messages SET spam = 0, spam_at = NULL WHERE id = ?",
   };
   if (action === "delete") {
     await purgeMessages(c.env, [id]);

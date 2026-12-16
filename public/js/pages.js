@@ -159,12 +159,14 @@ export function renderLogin(root) {
   }
   root.querySelector("[data-forgot]")?.addEventListener("click", () => resetPasswordModal());
   root.querySelector("[data-passkey]")?.addEventListener("click", async (e) => {
-    e.currentTarget.disabled = true;
+    // await 之后 e.currentTarget 已经是 null：先记下按钮（否则取消通行密钥时按钮一直不可用、也不提示）
+    const btn = e.currentTarget;
+    btn.disabled = true;
     try {
       await loginWithPasskey();
       location.reload();
     } catch (err) {
-      e.currentTarget.disabled = false;
+      btn.disabled = false;
       toast(err.message, { type: "error" });
     }
   });

@@ -38,11 +38,12 @@ export function passwordProblem(password: unknown): string | null {
 
 // ---------- 失败限流 ----------
 // - 每个 IP（IPv6 按 /64 计）15 分钟 10 次
+// - 成员索取登录链接单独计数（每次都可能发一封邮件，匿名请求不能刷光发信额度）：每个 IP 15 分钟 10 次
 // - 全局 15 分钟 100 次只限制密码登录：有人用大量 IP 猜密码时，密码登录暂停，
 //   但通行密钥登录和用 API 令牌重设密码不受影响（这两种都没法暴力破解），管理员不会被锁在外面
 // - 先计数再校验（原子自增），并发请求不能绕过上限；登录成功后清零
 const WINDOW = 15 * 60;
-const LIMITS = { ip: 10, global: 100, challenge: 30 };
+const LIMITS = { ip: 10, global: 100, challenge: 30, magic: 10 };
 
 // IPv6 一个用户通常有整个 /64，按 /64 计数，否则换地址就能绕过
 export function ipKey(ip: string): string {
@@ -56,7 +57,7 @@ export function ipKey(ip: string): string {
 
 export type AttemptResult = "ok" | "ip" | "global";
 
-export async function takeAttempt(env: Env, ip: string, opts: { global?: boolean; kind?: "login" | "challenge" } = {}): Promise<AttemptResult> {
+export async function takeAttempt(env: Env, ip: string, opts: { global?: boolean; kind?: "login" | "challenge" | "magic" } = {}): Promise<AttemptResult> {
   const kind = opts.kind ?? "login";
   const reset = now() + WINDOW;
   const upsert = `INSERT INTO auth_attempts (key, count, reset_at) VALUES (?, 1, ?)
@@ -67,7 +68,7 @@ export async function takeAttempt(env: Env, ip: string, opts: { global?: boolean
   if (opts.global) stmts.push(env.DB.prepare(upsert).bind("global", reset, now(), now()));
   const res = await env.DB.batch<{ count: number }>(stmts);
   const ipCount = res[0].results[0]?.count ?? 0;
-  if (ipCount > (kind === "challenge" ? LIMITS.challenge : LIMITS.ip)) return "ip";
+  if (ipCount > (kind === "login" ? LIMITS.ip : LIMITS[kind])) return "ip";
   if (opts.global && (res[1].results[0]?.count ?? 0) > LIMITS.global) return "global";
   return "ok";
 }

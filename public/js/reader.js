@@ -3,7 +3,7 @@ import { api } from "./api.js";
 import { emptyArt } from "./art.js";
 import { openComposer, reattachInline, replyPrefill } from "./compose.js";
 import { icon } from "./icons.js";
-import { labelEditor, snoozeMenu, threadAction } from "./list.js";
+import { beginListChange, endListChange, labelEditor, snoozeMenu, threadAction } from "./list.js";
 import { emit, isAdmin, navigate, store } from "./store.js";
 import { confirmDialog, menu, toast, toastError } from "./ui.js";
 import { $, addrText, avatar, displayName, esc, fileKind, fmtFull, fmtRelative, fmtSize, fmtWhen, h, lang, parseList, renderPlainText } from "./util.js";
@@ -50,12 +50,18 @@ export async function loadThread(tid) {
     if (seq !== loadSeq) return;
     store.thread = data;
     const row = store.list.threads.find((t) => t.thread_id === tid);
-    // 预取的数据没有标已读：这里补标
+    // 预取的数据没有标已读：这里补标（标完之前发出的列表静默刷新可能还是未读状态，作废）
     if (early && data.messages.some((m) => m.folder === "inbox" && !m.is_read)) {
-      api("/threads/action", { body: { threadIds: [tid], action: "read" } }).then(() => emit("stats:refresh"), () => {});
+      beginListChange();
+      api("/threads/action", { body: { threadIds: [tid], action: "read" } })
+        .then(() => emit("stats:refresh"), () => {})
+        .finally(endListChange);
     }
     if (row?.unread) {
       row.unread = 0;
+      // 打开会话时服务端已经标了已读：之前发出的列表静默刷新作废，免得这一行又变回未读
+      beginListChange();
+      endListChange();
       $(`.row[data-tid="${CSS.escape(tid)}"]`)?.classList.remove("unread");
       if (!early) setTimeout(() => emit("stats:refresh"), 300);
     }
@@ -175,9 +181,10 @@ function messageCard(m, expanded) {
 function bodyHtml(m) {
   if (m.hasHtml) {
     const images = trusted(m) ? 1 : 0;
+    // 先不设 src：接近可见区域时才加载（见 lazyFrame）
     return `<div class="remote-banner i18n" hidden></div>
       <div class="html-frame"><iframe sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"
-        src="/api/messages/${encodeURIComponent(m.id)}/html?images=${images}" title="邮件正文"></iframe></div>
+        data-src="/api/messages/${encodeURIComponent(m.id)}/html?images=${images}" title="邮件正文"></iframe></div>
       <button class="quote-toggle i18n" hidden aria-label="显示引用内容">${icon("moreH")}</button>`;
   }
   const { main, quoted } = renderPlainText(m.text);
@@ -270,17 +277,21 @@ export function renderReader() {
   if (!el) return;
   const t = store.thread;
   document.querySelector(".workspace")?.classList.toggle("reading", Boolean(store.route.thread));
+  // 每个分支都要告诉写信窗口回复位置变了（内嵌的回复框在被替换掉的内容里）
   if (!t) {
     el.innerHTML = placeholder();
+    reattachInline(null, null);
     return;
   }
   if (t.loading) {
     el.innerHTML = `<div class="reader-loading">${icon("loader", "spin")}</div>`;
+    reattachInline(null, t.threadId); // 同一会话重新加载：回复框先留着，加载完放回
     return;
   }
   if (t.error) {
     el.innerHTML = `<div class="reader-empty">${icon("alert", "empty-icon")}<h3>${esc(t.error)}</h3><button class="btn" data-back>${icon("back")}返回列表</button></div>`;
     el.querySelector("[data-back]").onclick = () => navigate(store.route.view, store.route.arg, null);
+    reattachInline(null, null);
     return;
   }
   const msgs = t.messages;
@@ -351,7 +362,9 @@ export function renderReader() {
       }
     </div>`;
   bindReader(el, moreActs);
-  reattachInline(el.querySelector(".reply-slot"), t.threadId);
+  // 没有回复位置（例如在废纸篓里）时按换了会话处理：写过的回复转成浮动窗口
+  const slot = el.querySelector(".reply-slot");
+  reattachInline(slot, slot ? t.threadId : null);
   if (t.threadId !== lastShown) el.querySelector(".reader-scroll")?.classList.add("enter");
   lastShown = t.threadId;
 }
@@ -385,7 +398,14 @@ function bindReader(el, moreActs = []) {
       ...moreActs.map(([a, ic, label]) => ({ label, icon: ic, onClick: () => threadActionFromReader(a) })),
       ...(moreActs.length ? ["-"] : []),
       { label: "全部展开", icon: "layers", onClick: () => el.querySelectorAll(".msg.collapsed").forEach((m) => expand(m)) },
-      { label: "打印", icon: "printer", onClick: () => window.print() },
+      {
+        label: "打印",
+        icon: "printer",
+        onClick: async () => {
+          await loadAllFrames(el);
+          window.print();
+        },
+      },
       lastIn ? { label: "下载原始邮件 (.eml)", icon: "code", onClick: () => (location.href = `/api/messages/${lastIn.id}/raw`) } : null,
       lastIn ? "-" : null,
       lastIn ? { label: `屏蔽 ${lastIn.from_addr}`, icon: "ban", onClick: () => blockSender(lastIn.from_addr) } : null,
@@ -441,6 +461,7 @@ function expand(card) {
   hydrateBody(card, m);
 }
 function collapse(card) {
+  card.querySelectorAll("iframe").forEach(forgetFrame);
   card.classList.replace("expanded", "collapsed");
   card.querySelector(".msg-body").innerHTML = "";
   card.querySelector(".msg-atts")?.remove();
@@ -483,27 +504,18 @@ function hydrateBody(card, m) {
       requestAnimationFrame(() => (fitting = false));
     }
   };
-  // 正文 HTML 一解析完就调整高度并显示，不等里面的图片全部加载完（营销邮件图片多，经隐私代理第一次加载可能要一两秒）
-  const watch = () => {
-    const prev = frame.contentDocument;
-    let tries = 0;
-    const tick = () => {
-      const doc = frame.contentDocument;
-      if (doc && doc !== prev && doc.URL !== "about:blank" && doc.body && doc.readyState !== "loading") return setup(doc);
-      if (++tries < 400) setTimeout(tick, 25);
-    };
-    tick();
-  };
+  // load 要等正文里的图片全部加载完，只作兜底；平时在正文解析完时就设置（见 navigateFrame）
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;
-    if (!doc) return;
+    if (!doc || doc.URL === "about:blank") return;
     setup(doc);
     fit();
   });
   const setup = (doc) => {
-    if (doc.__cfmReady) return;
+    if (doc.__cfmReady || !doc.body) return;
     doc.__cfmReady = true;
     fit();
+    // 之后的高度变化（图片加载、展开引用、字体）都会改变 body 尺寸
     new ResizeObserver(fit).observe(doc.body);
     doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", fit));
     const quotes = doc.querySelectorAll(".gmail_quote, blockquote[type=cite], #divRplyFwdMsg, .yahoo_quoted, .cfm-quote");
@@ -531,15 +543,13 @@ function hydrateBody(card, m) {
       banner.innerHTML = `${icon("shield")}<span>已阻止 ${remote} 张远程图片${blocked}。显示图片时会经隐私代理加载，发件人看不到你的 IP 和设备。</span>
         <button class="link-btn" data-show-img>显示图片</button><button class="link-btn" data-trust>总是显示此发件人的图片</button>`;
       banner.querySelector("[data-show-img]").onclick = () => {
-        frame.src = frame.src.replace("images=0", "images=1");
+        navigateFrame(frame, frame.src.replace("images=0", "images=1"), setup);
         banner.hidden = true;
-        watch();
       };
       banner.querySelector("[data-trust]").onclick = async () => {
         await trustSender(m.from_addr);
-        frame.src = frame.src.replace("images=0", "images=1");
+        navigateFrame(frame, frame.src.replace("images=0", "images=1"), setup);
         banner.hidden = true;
-        watch();
       };
     } else if (trackers || links) {
       const parts = [trackers ? `已拦截 ${trackers} 个追踪像素` : "", links ? `清理了 ${links} 个跟踪链接` : ""].filter(Boolean);
@@ -549,7 +559,120 @@ function hydrateBody(card, m) {
       banner.innerHTML = `${icon("shieldCheck")}<span>${parts.join(" · ")}</span>`;
     } else banner.hidden = true;
   };
-  watch();
+  lazyFrame(frame, (done) =>
+    navigateFrame(frame, frame.dataset.src, (doc) => {
+      setup(doc);
+      done();
+    }),
+  );
+}
+
+// 让 iframe 打开 src，正文 HTML 一解析完就回调 onParsed（不等里面的图片全部加载完：
+// 营销邮件图片多，经隐私代理第一次加载可能要一两秒，正文要先按完整高度显示出来）。
+// Chromium 在导航提交时会在旧文档（初始的 about:blank 或上一版正文）上触发 pagehide，下一个任务里新文档已经建好，
+// 直接等它的 DOMContentLoaded；不触发 pagehide 的浏览器退回到低频检查（最多 10 秒），load 事件再兜底
+function navigateFrame(frame, src, onParsed) {
+  const old = frame.contentDocument;
+  let found = false;
+  let tries = 0;
+  let timer = 0;
+  const check = () => {
+    if (found) return true;
+    const doc = frame.contentDocument;
+    if (!doc || doc === old || doc.URL === "about:blank") return false;
+    found = true;
+    clearTimeout(timer);
+    if (doc.readyState !== "loading") onParsed(doc);
+    else doc.addEventListener("DOMContentLoaded", () => onParsed(doc), { once: true });
+    return true;
+  };
+  const poll = () => {
+    if (!check() && ++tries < 200 && frame.isConnected) timer = setTimeout(poll, 50);
+  };
+  try {
+    frame.contentWindow?.addEventListener("pagehide", () => setTimeout(check), { once: true });
+  } catch {}
+  frame.src = src;
+  timer = setTimeout(poll, 50);
+}
+
+// 正文 iframe 接近可见区域时才加载：未读的邮件默认都展开，长会话一次加载所有正文既慢又占内存。
+// 同时最多加载 3 个；每个正文解析完（已经撑开高度）后再按当时的位置挑下一个，被前面的正文推远了的先不加载
+const FRAME_MARGIN = 600;
+let frameObserver = null;
+let frameRoot = null;
+const frameLoaders = new WeakMap();
+const nearFrames = new Set();
+let framesLoading = 0;
+
+function lazyFrame(frame, load) {
+  const root = frame.closest(".reader-scroll");
+  if (!root || !window.IntersectionObserver) return load(() => {});
+  if (frameRoot !== root) {
+    // 阅读区重新渲染了：旧的 iframe 都已经不在页面上
+    frameObserver?.disconnect();
+    nearFrames.clear();
+    framesLoading = 0;
+    frameRoot = root;
+    frameObserver = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) e.isIntersecting ? nearFrames.add(e.target) : nearFrames.delete(e.target);
+        pumpFrames();
+      },
+      { root, rootMargin: `${FRAME_MARGIN}px 0px` },
+    );
+  }
+  frameLoaders.set(frame, load);
+  frameObserver.observe(frame);
+}
+
+function forgetFrame(f) {
+  nearFrames.delete(f);
+  frameObserver?.unobserve(f);
+}
+
+function startFrame(f) {
+  forgetFrame(f);
+  const load = frameLoaders.get(f);
+  frameLoaders.delete(f);
+  if (!load) return;
+  const root = frameRoot;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (frameRoot !== root) return; // 阅读区已经重新渲染，计数也已重置
+    framesLoading--;
+    pumpFrames();
+  };
+  framesLoading++;
+  setTimeout(finish, 3000); // 迟迟没解析完的正文不挡着后面的
+  load(finish);
+}
+
+function pumpFrames() {
+  if (!frameRoot) return;
+  const r = frameRoot.getBoundingClientRect();
+  const near = [...nearFrames]
+    .filter((f) => {
+      if (!f.isConnected) return (nearFrames.delete(f), false);
+      const b = f.getBoundingClientRect();
+      return b.bottom > r.top - FRAME_MARGIN && b.top < r.bottom + FRAME_MARGIN;
+    })
+    .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  for (const f of near) {
+    if (framesLoading >= 3) break;
+    startFrame(f);
+  }
+}
+
+// 打印前把还没加载的正文都加载出来（最多等 5 秒）
+function loadAllFrames(el) {
+  const pending = [...el.querySelectorAll("iframe[data-src]")].filter((f) => frameLoaders.has(f));
+  if (!pending.length) return Promise.resolve();
+  const loaded = pending.map((f) => new Promise((resolve) => f.addEventListener("load", resolve, { once: true })));
+  pending.forEach(startFrame);
+  return Promise.race([Promise.all(loaded), new Promise((resolve) => setTimeout(resolve, 5000))]);
 }
 
 async function trustSender(addr) {
@@ -603,7 +726,7 @@ async function unsubscribe(m) {
   if (u.oneClick && u.url) parts.push(`将通过发件方提供的一键退订链接，通知 ${esc(m.from_name || m.from_addr)} 不再发送邮件。`);
   if (to) parts.push(`${parts.length ? "如果一键退订失败，" : ""}将以 ${esc(m.mailbox)} 的名义发送一封退订邮件到 ${esc(to)}。`);
   if (!parts.length) parts.push("将打开发件方的退订页面。");
-  const ok = await confirmDialog({ title: "退订这个订阅？", message: parts.join("<br>"), confirmLabel: "退订" });
+  const ok = await confirmDialog({ title: "退订这个订阅？", message: parts.join("<br>"), html: true, confirmLabel: "退订" });
   if (!ok) return;
   try {
     const r = await api(`/messages/${m.id}/unsubscribe`, { body: {} });

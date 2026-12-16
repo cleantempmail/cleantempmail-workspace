@@ -35,15 +35,23 @@ function skipped(el) {
   return !(allow && skip.contains(allow));
 }
 
-function translateText(node) {
-  const p = node.parentElement;
-  if (!p || skipped(p) || p.closest("script, style, textarea")) return;
+function translateNode(node) {
   const out = tr(node.nodeValue);
   if (out !== null) node.nodeValue = out;
 }
 
+function translateText(node) {
+  const p = node.parentElement;
+  if (!p || skipped(p) || p.closest(NO_TEXT)) return;
+  translateNode(node);
+}
+
 function translateAttrs(el) {
   if (!el.closest || skipped(el)) return;
+  translateAttrsOf(el);
+}
+
+function translateAttrsOf(el) {
   for (const a of ATTRS) {
     const v = el.getAttribute?.(a);
     if (!v) continue;
@@ -52,16 +60,45 @@ function translateAttrs(el) {
   }
 }
 
+// 遍历时整棵跳过不翻译的子树（邮件正文、用户数据……），不再逐个节点向上查 closest(SKIP)。
+// 不翻译的子树里标了 .i18n 的部分（例如正文区域里的“已阻止远程图片”提示）单独再翻译
+const NO_TEXT = "script, style, textarea";
+function walkTree(root) {
+  const nested = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(n) {
+      if (n.nodeType !== Node.ELEMENT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (n.matches(NO_TEXT)) return NodeFilter.FILTER_REJECT;
+      if (!n.classList.contains("i18n") && n.matches(SKIP)) {
+        for (const x of n.querySelectorAll(".i18n")) {
+          // 只取最外层的：更里面的会在翻译外层时一起处理
+          const outer = x.parentElement.closest(".i18n");
+          if (!outer || !n.contains(outer)) nested.push(x);
+        }
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  translateAttrsOf(root);
+  let n;
+  while ((n = walker.nextNode())) {
+    if (n.nodeType === Node.TEXT_NODE) translateNode(n);
+    else translateAttrsOf(n);
+  }
+  nested.forEach(walkTree);
+}
+
 function translateTree(root) {
   if (root.nodeType === Node.TEXT_NODE) return translateText(root);
   if (root.nodeType !== Node.ELEMENT_NODE) return;
-  translateAttrs(root);
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  let n;
-  while ((n = walker.nextNode())) {
-    if (n.nodeType === Node.TEXT_NODE) translateText(n);
-    else translateAttrs(n);
+  // 新插入的节点本身就在不翻译的区域里：只处理其中标了 .i18n 的部分
+  if (root.closest(NO_TEXT)) return;
+  if (skipped(root)) {
+    for (const x of root.querySelectorAll(".i18n")) if (!x.parentElement.closest(".i18n") || !root.contains(x.parentElement.closest(".i18n"))) walkTree(x);
+    return;
   }
+  walkTree(root);
 }
 
 function translateTitle() {
@@ -72,9 +109,17 @@ function translateTitle() {
   if (out !== null) document.title = `${m[1] ?? ""}${out}${m[3]}`;
 }
 
+// Service Worker 读不到 localStorage：把界面语言另存一份到 Cache Storage，推送通知按它选择语言（见 sw.js）
+export function shareLangWithSW(l = lang()) {
+  try {
+    self.caches?.open("cfm-meta").then((c) => c.put("/__cfm/lang", new Response(l)), () => {});
+  } catch {}
+}
+
 export async function initI18n() {
   const l = lang();
   document.documentElement.lang = l === "en" ? "en" : "zh-CN";
+  shareLangWithSW(l);
   if (l !== "en") return;
   try {
     const dict = await import("./i18n-dict.js");

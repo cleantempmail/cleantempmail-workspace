@@ -518,6 +518,9 @@ export const EXACT = {
   "正在保存…": "Saving…",
   "草稿保存失败": "Couldn't save draft",
   "已保存到草稿": "Saved to Drafts",
+  "原来正在写的邮件已存为草稿": "Your unfinished message was saved to Drafts",
+  "原来正在写的邮件没能存为草稿": "Couldn't save your unfinished message to Drafts",
+  "继续编辑": "Keep editing",
   "舍弃这封邮件？": "Discard this message?",
   "草稿和已上传的附件都会被删除。": "The draft and any uploaded attachments will be deleted.",
   "舍弃": "Discard",
@@ -973,6 +976,10 @@ export const EXACT = {
   "邮件已发出，但保存到「已发送」时出错": "Message sent, but saving it to “Sent” failed",
   "定时发送最多提前一年": "Messages can be scheduled at most one year ahead",
   "已经发出或不存在": "Already sent or doesn't exist",
+  "这封邮件已撤销或不存在": "This message was cancelled or doesn't exist",
+  "邮件正在后台发送，稍后可在「已发送」中查看": "Your message is being sent in the background. You'll find it in “Sent” shortly",
+  "信任的发件人必须是邮箱地址或域名": "A trusted sender must be an email address or a domain",
+  "授权缺少「账户设置：读取」「Workers 脚本：读取」权限，无法确认你拥有这套邮箱": "The authorization is missing the “Account Settings: Read” and “Workers Scripts: Read” permissions, so we can't confirm that you own this mailbox",
   "无权修改": "You don't have permission to change this",
   "只有管理员可以停用地址": "Only admins can disable addresses",
   "请填写完整地址或 @域名": "Enter a full address or an @domain",
@@ -1027,6 +1034,7 @@ const releaseAfter = (after) =>
   ({ "，之后改用 Cloudflare 发件": ", now sending with Cloudflare", "，这个域名暂时只能收信": ", this domain can only receive for now", "，已关闭备用发件": ", backup sending turned off" })[after] ?? "";
 
 export const PATTERNS = [
+  [/^无法确认当前网址 (.+?) 属于部署了本应用的 Cloudflare 账户。(.*)$/, (_m, h) => `Can't confirm that ${h} belongs to the Cloudflare account this app is deployed in. Authorize with that account (an API token needs the “Workers Scripts: Read” and “Zone: Read” permissions), and open this page at its workers.dev address or at a domain that is active in that account`],
   [/^添加于 (.+?)(?: · 最近使用 (.+))?$/, (_m, a, b) => `Added ${a}${b ? ` · last used ${b}` : ""}`],
   [/^在你授权的账户中没有找到名为 (.+?) 的 Worker。(.*)$/, (_m, n) => `No Worker named ${n} was found in the authorized accounts. Use the account this app is deployed in; if you renamed the Worker when deploying, open the app once at its workers.dev address, or set the WORKER_NAME variable to the new name`],
   [/^回复 (.+)…$/, "Reply to $1…"],

@@ -22,7 +22,7 @@ export async function releaseResend(name, after) {
     .filter(Boolean)
     .map((s) => `<span>${esc(s)}</span>`)
     .join("");
-  if (!(await confirmDialog({ title: `停用 ${name} 的 Resend 发件？`, message, confirmLabel: "停用并释放", danger: true }))) return;
+  if (!(await confirmDialog({ title: `停用 ${name} 的 Resend 发件？`, message, html: true, confirmLabel: "停用并释放", danger: true }))) return;
   const t = toast(`正在从 Resend 删除 ${name}…`, { type: "loading", duration: 0 });
   try {
     const r = await api(`/domains/${encodeURIComponent(name)}/resend/release`, { body: {} });

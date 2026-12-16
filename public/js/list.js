@@ -4,7 +4,7 @@ import { emptyArt, inboxZero } from "./art.js";
 import { openComposer } from "./compose.js";
 import { forgetPrefetched, prefetchThread } from "./reader.js";
 import { icon } from "./icons.js";
-import { emit, navigate, store, viewTitle } from "./store.js";
+import { emit, navigate, PAGES, store, viewTitle } from "./store.js";
 import { confirmDialog, labelMenu, menu, modal, pickDateTime, toast, toastError } from "./ui.js";
 import { $, avatar, avatarColor, dateGroup, displayName, esc, fmtListTime, fmtWhen, h, lang, parseList, timePresets } from "./util.js";
 import { t as tr } from "./i18n.js";
@@ -44,47 +44,135 @@ function listKey() {
   return [r.view, r.arg, store.list.filter, store.list.q].join("|");
 }
 
+// 列表请求的先后：
+// - 同一个列表只采用最新一次整页请求（含静默刷新）的结果；之后又有非静默整页请求时，“加载更多”的结果作废。
+// - 本地操作（归档、删除、标星…）进行中、或在它完成之前发出的静默刷新，拿到的可能是操作之前的状态
+//   （例如按 e 归档后，较慢的轮询又把会话带回来），结果作废，等操作完成后再刷新一次。
+let listSeq = 0; // 每次请求递增
+let pageSeq = 0; // 最近一次整页请求
+let hardSeq = 0; // 最近一次非静默整页请求
+let loadingSeq = 0; // “加载中”状态属于哪次请求
+let changedSeq = 0; // 本地操作完成时的请求序号：不晚于它发出的静默刷新作废
+let changing = 0; // 进行中的本地操作数
+let refreshAfterChange = false;
+let refreshAfterLoad = false;
+
+export function beginListChange() {
+  changing++;
+}
+export function endListChange() {
+  changing = Math.max(0, changing - 1);
+  changedSeq = listSeq;
+  if (!changing && refreshAfterChange) {
+    refreshAfterChange = false;
+    if (!PAGES.includes(store.route.view)) loadList({ silent: true });
+  }
+}
+
+const threadSortKey = (t, view) => Number(view === "snoozed" ? t.snooze_until : t.created_at);
+
+// 静默刷新：旧列表里排在新第一页范围之后（之前“加载更多”取到）的部分，原样保留。
+// 范围按服务端返回的游标（排序键:会话 ID）判断；游标和本地数据对不上时返回 null，退回直接替换
+function tailAfter(old, fresh, next, view) {
+  const i = next.indexOf(":");
+  const bt = Number(next.slice(0, i));
+  const bid = next.slice(i + 1);
+  const last = fresh[fresh.length - 1];
+  if (!last || last.thread_id !== bid || threadSortKey(last, view) !== bt) return null;
+  const ids = new Set(fresh.map((t) => t.thread_id));
+  return old.filter((t) => {
+    if (ids.has(t.thread_id)) return false;
+    const k = threadSortKey(t, view);
+    return k < bt || (k === bt && t.thread_id < bid);
+  });
+}
+
 export async function loadList({ reset = true, silent = false } = {}) {
   const L = store.list;
   const r = store.route;
+  if (!reset && (L.loading || !L.next)) return; // 加载更多：同一时间只取一页，连点不会重复追加
   const key = listKey();
+  // 同一个列表正在非静默加载：等它完成后再静默刷新，不和它抢（否则静默刷新失败时列表会是空的）
+  if (reset && silent && L.key === key && L.loading && loadingSeq === hardSeq) {
+    refreshAfterLoad = true;
+    return;
+  }
+  const seq = ++listSeq;
+  // 静默刷新（轮询、操作后刷新）同一个列表：合并进已加载的内容，不收起已加载的部分、不丢“加载更多”的位置
+  const merge = reset && silent && L.key === key;
   if (reset) {
+    pageSeq = seq;
     L.key = key;
-    L.next = null;
     if (!silent) {
+      hardSeq = loadingSeq = seq;
+      L.next = null;
       L.threads = [];
       L.selected.clear();
       L.loading = true;
       renderList();
     }
+  } else {
+    loadingSeq = seq;
+    L.loading = true;
+    const more = pane()?.querySelector(".list-more");
+    if (more) more.innerHTML = `${icon("loader", "spin")} 加载中…`;
   }
+  // 这次请求的结果是否还该采用（用户切换了视图，或之后又发出了更新的请求）
+  const current = () => L.key === key && (reset ? seq === pageSeq : seq > hardSeq);
+  let render = false;
   try {
+    let threads;
+    let next = null;
     if (r.view === "drafts") {
       const [drafts, scheduled] = await Promise.all([api("/drafts"), api("/scheduled").catch(() => [])]);
-      if (L.key !== key) return;
-      L.threads = [
+      threads = [
         ...scheduled.map((s) => ({ ...s.payload, scheduledId: s.id, send_at: s.send_at, status: s.status, error: s.error, isDraft: true, thread_id: "sched:" + s.id, updated_at: s.created_at })),
         ...drafts.map((d) => ({ ...d, isDraft: true, thread_id: "draft:" + d.id })),
       ];
-      L.next = null;
     } else {
       const p = new URLSearchParams({ view: r.view });
       if (r.arg) p.set("arg", r.arg);
       if (L.q) p.set("q", L.q);
       if (L.filter !== "all") p.set("filter", L.filter);
-      if (!reset && L.next) p.set("before", L.next);
+      if (!reset) p.set("before", L.next);
       const res = await api("/threads?" + p);
-      if (L.key !== key) return; // 用户已切换视图
-      L.threads = reset ? res.threads : [...L.threads, ...res.threads];
-      L.next = res.next;
+      threads = res.threads;
+      next = res.next;
     }
+    if (!current()) return;
+    if (silent && (changing || seq <= changedSeq)) {
+      // 期间有本地操作：结果可能是操作前的状态，丢掉，操作完成后再取
+      if (changing) refreshAfterChange = true;
+      else queueMicrotask(() => loadList({ silent: true }));
+      return;
+    }
+    if (!reset) {
+      const have = new Set(L.threads.map((t) => t.thread_id));
+      L.threads = [...L.threads, ...threads.filter((t) => !have.has(t.thread_id))];
+      L.next = next;
+    } else {
+      const tail = merge && next ? tailAfter(L.threads, threads, next, r.view) : null;
+      L.threads = tail ? [...threads, ...tail] : threads;
+      // 保留了之后加载的部分：“加载更多”从它们后面接着取
+      if (!tail?.length) L.next = next;
+      if (silent) {
+        const ids = new Set(L.threads.map((t) => t.thread_id));
+        for (const id of L.selected) if (!ids.has(id)) L.selected.delete(id);
+      }
+    }
+    render = true;
   } catch (e) {
-    toastError(e);
+    if (current()) toastError(e);
   } finally {
-    if (L.key === key) {
+    if (loadingSeq === seq) {
       L.loading = false;
-      renderList();
+      render = true;
+      if (seq === hardSeq && refreshAfterLoad) {
+        refreshAfterLoad = false;
+        if (L.key === key) queueMicrotask(() => loadList({ silent: true }));
+      }
     }
+    if (render && L.key === key) renderList();
   }
 }
 
@@ -132,22 +220,30 @@ function participantsText(t) {
 
 const DELIVERY_ICON = { delivered: ["checkCheck", "已送达", "ok"], bounced: ["alert", "退信", "bad"], rejected: ["ban", "被拒收", "bad"], failed: ["alert", "发送失败", "bad"] };
 
-function labelChips(ids) {
+// 每次渲染建一次查找表：每行的标签、地址颜色直接按 id / 地址取，不用逐行线性查找
+function rowCtx() {
+  return {
+    labels: new Map(store.labels.map((l) => [l.id, l])),
+    addrs: new Map((store.addresses || []).map((a) => [a.address, a])),
+  };
+}
+
+function labelChips(ids, ctx) {
   return (ids || [])
-    .map((id) => store.labels.find((l) => l.id === id))
+    .map((id) => ctx.labels.get(id))
     .filter(Boolean)
     .map((l) => `<span class="tag label-tag" style="--lc:${esc(l.color)}"><span class="label-dot"></span><span class="u">${esc(l.name)}</span></span>`)
     .join("");
 }
 
 // 收件 / 发件地址标签：圆点颜色与侧栏一致（地址设置了颜色就用地址颜色，否则用域名颜色）
-function boxTag(mailbox, title) {
-  const info = (store.addresses || []).find((a) => a.address === mailbox);
+function boxTag(mailbox, title, ctx) {
+  const info = ctx.addrs.get(mailbox);
   const color = info?.color || avatarColor((mailbox || "").split("@")[1] || mailbox);
   return `<span class="tag tag-box" title="${esc(title)}"><span class="box-dot" style="--dc:${esc(color)}"></span>${esc(mailbox || "")}</span>`;
 }
 
-function rowHtml(t, focusable) {
+function rowHtml(t, focusable, ctx) {
   const L = store.list;
   const sel = L.selected.has(t.thread_id);
   const active = store.route.thread === t.thread_id;
@@ -161,7 +257,7 @@ function rowHtml(t, focusable) {
         <div class="row-top"><span class="row-from">${sched ? `<span class="sched-tag i18n ${t.status === "failed" ? "bad" : ""}">${t.status === "failed" ? "定时发送失败" : "定时 " + esc(fmtWhen(t.send_at))}</span>` : `<span class="draft-tag i18n">草稿</span>`}${to ? esc(to) : '<span class="i18n">（未填写收件人）</span>'}</span><time>${fmtListTime(t.updated_at)}</time></div>
         <div class="row-subject">${t.subject ? esc(t.subject) : '<span class="i18n">（无主题）</span>'}</div>
         <div class="row-bottom"><span class="row-snippet">${esc(t.error || (t.text || "").slice(0, 140))}</span>
-          <span class="row-tags">${boxTag(t.from, "发件地址")}${t.attachments?.length ? `<span class="tag">${icon("paperclip")}${t.attachments.length}</span>` : ""}</span></div>
+          <span class="row-tags">${boxTag(t.from, "发件地址", ctx)}${t.attachments?.length ? `<span class="tag">${icon("paperclip")}${t.attachments.length}</span>` : ""}</span></div>
       </div>
       <div class="row-hover">${sched && t.status === "failed" ? `<button class="icon-btn sm" data-sched-retry title="重新发送" aria-label="重新发送">${icon("refresh")}</button>` : ""}<button class="icon-btn sm" data-draft-del title="${sched ? "取消定时发送" : "删除草稿"}" aria-label="删除">${icon(sched ? "x" : "trash")}</button></div>
     </div>`;
@@ -188,46 +284,23 @@ function rowHtml(t, focusable) {
       </div>
       <div class="row-subject">${t.subject ? esc(t.subject) : '<span class="i18n">（无主题）</span>'}</div>
       <div class="row-bottom"><span class="row-snippet">${esc(t.snippet || "")}</span>
-        <span class="row-tags">${labelChips(t.labels)}${boxTag(t.mailbox, t.folder === "inbox" ? "收件地址" : "发件地址")}</span></div>
+        <span class="row-tags">${labelChips(t.labels, ctx)}${boxTag(t.mailbox, t.folder === "inbox" ? "收件地址" : "发件地址", ctx)}</span></div>
     </div>
     <div class="row-hover">${quick}</div>
   </div>`;
 }
 
-export function renderList() {
-  const el = pane();
-  if (!el) return;
+// 列表头：标题与工具按钮，或者有勾选时的批量操作栏
+function headHtml() {
   const L = store.list;
   const r = store.route;
   const acts = actionsFor(r.view);
   const nSel = L.selected.size;
   const allSel = nSel && nSel === L.threads.length;
-  const focusId = r.thread && L.threads.some((t) => t.thread_id === r.thread) ? r.thread : L.threads[0]?.thread_id;
-
-  let groups = "";
-  if (L.loading && !L.threads.length) groups = skeleton();
-  else if (!L.threads.length) groups = emptyState();
-  else {
-    let last = null;
-    for (const t of L.threads) {
-      const g = t.scheduledId ? "定时发送" : dateGroup(t.isDraft ? t.updated_at : t.created_at);
-      if (g !== last) {
-        groups += `<div class="group-head" role="presentation">${g}</div>`;
-        last = g;
-      }
-      groups += rowHtml(t, t.thread_id === focusId);
-    }
-    if (L.next) groups += `<div class="list-more">${L.loading ? `${icon("loader", "spin")} 加载中…` : `<button class="btn ghost sm" data-more>加载更多</button>`}</div>`;
-    else if (L.threads.length > 15) groups += `<div class="list-end">没有更多了</div>`;
-  }
-
   const unreadInView = r.view === "inbox" ? store.stats.unread : 0;
-  // 同一个视图里重新渲染（打开邮件、勾选、归档、轮询刷新）时保持滚动位置；换了视图才回到顶部
-  const viewKey = `${r.view}|${r.arg ?? ""}|${L.q ?? ""}|${L.filter ?? ""}`;
-  const keepTop = el.dataset.viewKey === viewKey ? el.querySelector(".list-body")?.scrollTop ?? 0 : 0;
-  el.dataset.viewKey = viewKey;
-  el.innerHTML = `
-    <div class="list-head ${nSel ? "selecting" : ""}">
+  // 标签名、地址是用户数据，英文界面不翻译（标签已被删除时显示的“标签”照常翻译）
+  const userTitle = r.view === "label" ? store.labels.some((l) => l.id === r.arg) : ["box", "domain"].includes(r.view);
+  return `<div class="list-head ${nSel ? "selecting" : ""}">
       ${
         acts.length
           ? `<label class="check head-check" title="全选"><input type="checkbox" class="sel-all" ${allSel ? "checked" : ""} ${L.threads.length ? "" : "disabled"} aria-label="全选" /><span class="${nSel && !allSel ? "partial" : ""}"></span></label>`
@@ -238,14 +311,61 @@ export function renderList() {
           ? `<span class="sel-count">已选 ${nSel}</span><div class="bulk" role="toolbar" aria-label="批量操作">${acts
               .map((a) => `<button class="bulk-btn" data-bulk="${a}" title="${ACTION_META[a].label}">${icon(ACTION_META[a].icon)}<span>${ACTION_META[a].label}</span></button>`)
               .join("")}</div>`
-          : `<h1 class="list-title"><span>${esc(viewTitle())}</span>${unreadInView ? `<span class="title-count">${unreadInView} 封未读</span>` : ""}</h1>
+          : `<h1 class="list-title"><span${userTitle ? ' class="u"' : ""}>${esc(viewTitle())}</span>${unreadInView ? `<span class="title-count">${unreadInView} 封未读</span>` : ""}</h1>
              <div class="list-tools">
                ${["trash", "spam"].includes(r.view) && L.threads.length ? `<button class="btn ghost sm danger" data-empty>清空</button>` : ""}
                ${["inbox", "box", "domain", "label"].includes(r.view) && L.threads.some((t) => t.unread) ? `<button class="icon-btn" data-read-all title="全部标为已读" aria-label="全部标为已读">${icon("checkCheck")}</button>` : ""}
                <button class="icon-btn" data-refresh title="刷新" aria-label="刷新">${icon("refresh", L.loading ? "spin" : "")}</button>
              </div>`
       }
-    </div>
+    </div>`;
+}
+let lastHead = ""; // 上次渲染的列表头：没变时不重建
+
+function viewKeyNow() {
+  const r = store.route;
+  const L = store.list;
+  return `${r.view}|${r.arg ?? ""}|${L.q ?? ""}|${L.filter ?? ""}`;
+}
+
+const focusRowId = () => {
+  const L = store.list;
+  const tid = store.route.thread;
+  return tid && L.threads.some((t) => t.thread_id === tid) ? tid : L.threads[0]?.thread_id;
+};
+
+export function renderList() {
+  const el = pane();
+  if (!el) return;
+  const L = store.list;
+  const r = store.route;
+  const focusId = focusRowId();
+
+  let groups = "";
+  if (L.loading && !L.threads.length) groups = skeleton();
+  else if (!L.threads.length) groups = emptyState();
+  else {
+    const ctx = rowCtx();
+    let last = null;
+    for (const t of L.threads) {
+      const g = t.scheduledId ? "定时发送" : dateGroup(t.isDraft ? t.updated_at : t.created_at);
+      if (g !== last) {
+        groups += `<div class="group-head" role="presentation">${g}</div>`;
+        last = g;
+      }
+      groups += rowHtml(t, t.thread_id === focusId, ctx);
+    }
+    if (L.next) groups += `<div class="list-more">${L.loading ? `${icon("loader", "spin")} 加载中…` : `<button class="btn ghost sm" data-more>加载更多</button>`}</div>`;
+    else if (L.threads.length > 15) groups += `<div class="list-end">没有更多了</div>`;
+  }
+
+  // 同一个视图里重新渲染（归档、轮询刷新）时保持滚动位置；换了视图才回到顶部
+  const viewKey = viewKeyNow();
+  const keepTop = el.dataset.viewKey === viewKey ? el.querySelector(".list-body")?.scrollTop ?? 0 : 0;
+  el.dataset.viewKey = viewKey;
+  lastHead = headHtml();
+  el.innerHTML = `
+    ${lastHead}
     ${
       r.view !== "drafts"
         ? `<div class="filters" role="tablist">${[
@@ -265,10 +385,53 @@ export function renderList() {
   bindList(el);
 }
 
+// 只有勾选状态或当前打开的会话变了（打开邮件、j/k、勾选）：只更新各行的 active / selected 和列表头，
+// 不重建整个列表（几百行时重建很慢，也会丢掉行上的悬停状态）。列表还没渲染或换了视图时照常整个渲染
+export function syncList() {
+  const el = pane();
+  const body = el?.querySelector(".list-body");
+  if (!body || el.dataset.viewKey !== viewKeyNow()) return renderList();
+  const L = store.list;
+  const tid = store.route.thread;
+  const focusId = focusRowId();
+  for (const row of body.querySelectorAll(".row[data-tid]")) {
+    const id = row.dataset.tid;
+    row.classList.toggle("active", id === tid);
+    if (!row.classList.contains("draft")) {
+      const sel = L.selected.has(id);
+      row.classList.toggle("selected", sel);
+      const cb = row.querySelector(".check input");
+      if (cb && cb.checked !== sel) cb.checked = sel;
+    }
+    const tab = id === focusId ? 0 : -1;
+    if (row.tabIndex !== tab) row.tabIndex = tab;
+  }
+  const head = headHtml();
+  const old = el.querySelector(".list-head");
+  if (old && head !== lastHead) {
+    lastHead = head;
+    const fresh = h(head);
+    old.replaceWith(fresh);
+    bindHead(fresh);
+  }
+}
+
+function bindHead(head) {
+  const L = store.list;
+  head.querySelector("[data-refresh]")?.addEventListener("click", () => loadList());
+  head.querySelector("[data-read-all]")?.addEventListener("click", () => threadAction(L.threads.filter((t) => t.unread).map((t) => t.thread_id), "read"));
+  head.querySelector("[data-empty]")?.addEventListener("click", () => emptyFolder(store.route.view));
+  head.querySelector(".sel-all")?.addEventListener("change", (e) => {
+    if (e.target.checked) L.threads.forEach((t) => L.selected.add(t.thread_id));
+    else L.selected.clear();
+    syncList();
+  });
+  head.querySelectorAll("[data-bulk]").forEach((b) => (b.onclick = () => bulk(b.dataset.bulk, b)));
+}
+
 function bindList(el) {
   const L = store.list;
-  const r = store.route;
-  el.querySelector("[data-refresh]")?.addEventListener("click", () => loadList());
+  bindHead(el.querySelector(".list-head"));
   el.querySelector("[data-more]")?.addEventListener("click", () => loadList({ reset: false }));
   el.querySelector("[data-clear-q]")?.addEventListener("click", () => {
     L.q = "";
@@ -276,8 +439,6 @@ function bindList(el) {
     if (s) s.value = "";
     loadList();
   });
-  el.querySelector("[data-read-all]")?.addEventListener("click", () => threadAction(L.threads.filter((t) => t.unread).map((t) => t.thread_id), "read"));
-  el.querySelector("[data-empty]")?.addEventListener("click", () => emptyFolder(r.view));
   el.querySelectorAll("[data-filter]").forEach(
     (b) =>
       (b.onclick = () => {
@@ -285,12 +446,6 @@ function bindList(el) {
         loadList();
       }),
   );
-  el.querySelector(".sel-all")?.addEventListener("change", (e) => {
-    if (e.target.checked) L.threads.forEach((t) => L.selected.add(t.thread_id));
-    else L.selected.clear();
-    renderList();
-  });
-  el.querySelectorAll("[data-bulk]").forEach((b) => (b.onclick = () => bulk(b.dataset.bulk, b)));
 
   const body = el.querySelector(".list-body");
   body.addEventListener("click", (e) => onRowClick(e));
@@ -311,10 +466,8 @@ function bindList(el) {
   body.addEventListener(
     "scroll",
     () => {
-      if (L.next && !L.loading && body.scrollTop + body.clientHeight > body.scrollHeight - 300) {
-        L.loading = true;
-        loadList({ reset: false });
-      }
+      // 列表重新渲染后，旧列表上排队的 scroll 事件仍会触发：旧元素已经不在页面上，各尺寸都是 0，不能当作滚到底
+      if (body.isConnected && L.next && !L.loading && body.scrollTop + body.clientHeight > body.scrollHeight - 300) loadList({ reset: false });
     },
     { passive: true },
   );
@@ -370,7 +523,9 @@ async function onRowClick(e) {
   if (e.target.closest(".check")) {
     e.preventDefault();
     L.selected.has(tid) ? L.selected.delete(tid) : L.selected.add(tid);
-    renderList();
+    syncList();
+    // 直接点在复选框上时，默认行为被取消，浏览器会在事件结束后把它恢复成点击前的状态：之后再同步一次
+    if (e.target.matches("input")) setTimeout(syncList);
     return;
   }
   const act = e.target.closest("[data-act]");
@@ -382,7 +537,7 @@ async function onRowClick(e) {
   }
   if (e.shiftKey || e.metaKey || e.ctrlKey) {
     L.selected.has(tid) ? L.selected.delete(tid) : L.selected.add(tid);
-    renderList();
+    syncList();
     return;
   }
   navigate(r.view, r.arg, tid);
@@ -411,7 +566,7 @@ function onListKey(e) {
     const L = store.list;
     const tid = row.dataset.tid;
     L.selected.has(tid) ? L.selected.delete(tid) : L.selected.add(tid);
-    renderList();
+    syncList();
     document.querySelector(`.row[data-tid="${CSS.escape(tid)}"]`)?.focus();
   }
 }
@@ -639,11 +794,10 @@ export async function threadAction(tids, action, { silent = false, until, labelI
   renderList();
   if (removed && tids.includes(store.route.thread)) navigate(view, store.route.arg, null);
 
+  // 到请求完成为止，期间（及之前）发出的静默刷新都可能是操作前的状态（见 loadList）
+  beginListChange();
   try {
-    // 大批量分成几次请求（每次请求的数据库查询次数有上限）
-    for (let i = 0; i < tids.length; i += 300) {
-      await api("/threads/action", { body: { threadIds: tids.slice(i, i + 300), action: apiAction, until, labelId, blockSender } });
-    }
+    await postThreadAction(tids, { action: apiAction, until, labelId, blockSender });
     emit("stats:refresh");
     if (!silent && !["read", "star", "unstar", "label", "unlabel"].includes(action)) {
       const undo = UNDO[action];
@@ -653,8 +807,8 @@ export async function threadAction(tids, action, { silent = false, until, labelI
           ? {
               label: "撤销",
               onClick: async () => {
-                await api("/threads/action", { body: { threadIds: tids, action: undo } }).catch(toastError);
-                emit("mail:changed");
+                await postThreadAction(tids, { action: undo }).catch(toastError);
+                emit("mail:changed", { threadIds: tids });
               },
             }
           : undefined,
@@ -664,6 +818,15 @@ export async function threadAction(tids, action, { silent = false, until, labelI
     L.threads = before;
     renderList();
     toastError(e);
+  } finally {
+    endListChange();
+  }
+}
+
+// 大批量分成几次请求（每次请求的数据库查询次数有上限，服务端单次最多处理 1000 个会话）
+async function postThreadAction(tids, body) {
+  for (let i = 0; i < tids.length; i += 300) {
+    await api("/threads/action", { body: { ...body, threadIds: tids.slice(i, i + 300) } });
   }
 }
 

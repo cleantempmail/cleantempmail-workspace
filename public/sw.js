@@ -2,13 +2,24 @@
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
+// 通知文字跟应用里设置的界面语言一致：页面每次打开时把语言存到 Cache Storage（Service Worker 读不到 localStorage），
+// 没有存过时按浏览器语言
+async function appLang() {
+  try {
+    const res = await (await caches.open("cfm-meta")).match("/__cfm/lang");
+    const l = res && (await res.text());
+    if (l === "zh" || l === "en") return l;
+  } catch {}
+  return (self.navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
 self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
       // 页面正开着且可见时不弹系统通知（页面自己会提示）
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       if (clients.some((c) => c.visibilityState === "visible")) return;
-      const en = !(self.navigator.language || "").toLowerCase().startsWith("zh");
+      const en = (await appLang()) === "en";
       let title = "CleanTempMail Workspace";
       let body = en ? "New mail" : "收到新邮件";
       let url = "/#/inbox";

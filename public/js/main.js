@@ -2,7 +2,7 @@
 import { api } from "./api.js";
 import { composerHasUnsaved, hasPendingSends, openComposer, reattachInline } from "./compose.js";
 import { icon } from "./icons.js";
-import { createLabel, loadList, moveSelection, renderList, snoozeMenu, threadAction } from "./list.js";
+import { createLabel, loadList, moveSelection, renderList, snoozeMenu, syncList, threadAction } from "./list.js";
 import { BRAND, renderAddressesPage, renderDomainsPage, renderLogin, renderSetup } from "./pages.js";
 import { initI18n } from "./i18n.js";
 import { refreshPush } from "./push-client.js";
@@ -155,6 +155,8 @@ const HINTS = [
   ["after:", "某日之后", "after:2026-09-01"],
   ["in:trash", "在废纸篓中搜索", "in:trash"],
 ];
+// 从草稿或设置页搜索时会跳到“全部邮件”：这次换视图不要清掉刚输入的搜索词
+let keepSearchOnRoute = false;
 function bindSearch() {
   const search = $("#search");
   const hints = $(".search-hints");
@@ -178,8 +180,10 @@ function bindSearch() {
     if (e.key === "Enter") {
       store.list.q = search.value.trim();
       const v = store.route.view;
-      if (PAGES.includes(v) || v === "drafts") navigate("all");
-      else {
+      if (PAGES.includes(v) || v === "drafts") {
+        keepSearchOnRoute = true;
+        navigate("all");
+      } else {
         if (store.route.thread) navigate(v, store.route.arg, null);
         loadList();
       }
@@ -352,6 +356,8 @@ async function onRoute() {
   const r = parseHash();
   const prev = store.route;
   store.route = r;
+  const keepSearch = keepSearchOnRoute;
+  keepSearchOnRoute = false;
   const isPage = PAGES.includes(r.view);
   if (isPage) reattachInline(null, null); // 阅读区要隐藏了：内嵌的回复转成浮动窗口（写过内容）或收起
   $(".list-pane").hidden = isPage;
@@ -381,13 +387,13 @@ async function onRoute() {
   const viewChanged = prev.view !== r.view || prev.arg !== r.arg || !store.list.key;
   if (viewChanged) {
     store.list.filter = "all";
-    if (prev.view && store.list.key && !PAGES.includes(prev.view)) {
+    if (prev.view && store.list.key && !PAGES.includes(prev.view) && !keepSearch) {
       store.list.q = "";
       const s = $("#search");
       if (s) s.value = "";
     }
     loadList();
-  } else renderList();
+  } else syncList(); // 同一个视图里只是打开 / 切换了会话：只更新行的选中状态
   if (r.thread) {
     if (store.thread?.threadId !== r.thread) loadThread(r.thread);
     else renderReader();
@@ -450,11 +456,14 @@ async function refreshStats() {
 }
 
 on("stats:refresh", refreshStats);
+// opts.threadIds：这次变化涉及的会话。只有涉及当前打开的会话时才重新加载它，
+// 否则阅读位置、展开 / 翻译状态和正在写的内嵌回复都会被重置。没有给出时按“可能涉及”处理
 on("mail:changed", async (opts) => {
   await refreshStats();
   if (!PAGES.includes(store.route.view)) {
     loadList({ silent: true });
-    if (store.route.thread && !opts?.keepThread) loadThread(store.route.thread);
+    const tid = store.route.thread;
+    if (tid && !opts?.keepThread && (!opts?.threadIds || opts.threadIds.includes(tid))) loadThread(tid);
   }
 });
 on("drafts:changed", async () => {
@@ -577,7 +586,7 @@ function bindShortcuts() {
         if (r.thread) navigate(r.view, r.arg, null);
         else if (store.list.selected.size) {
           store.list.selected.clear();
-          renderList();
+          syncList();
         }
         break;
       case "e":
@@ -613,7 +622,7 @@ function bindShortcuts() {
       case "x":
         if (r.thread) {
           store.list.selected.has(r.thread) ? store.list.selected.delete(r.thread) : store.list.selected.add(r.thread);
-          renderList();
+          syncList();
         }
         break;
       case "r":

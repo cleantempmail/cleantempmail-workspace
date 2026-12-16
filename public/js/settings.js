@@ -7,7 +7,7 @@ import { disablePush, enablePush, pushSupported } from "./push-client.js";
 import { releaseResend } from "./resend.js";
 import { addPasskey, passkeySupported } from "./passkey.js";
 import { tokenPermsHtml, tokenTemplateUrl } from "./pages.js";
-import { t as tr } from "./i18n.js";
+import { shareLangWithSW, t as tr } from "./i18n.js";
 import { emit, isAdmin, store } from "./store.js";
 import { confirmDialog, modal, toast, toastError } from "./ui.js";
 import { esc, fmtRelative, fmtSize, h, prefs } from "./util.js";
@@ -149,6 +149,7 @@ async function general(body) {
   bindSeg(body, {
     lang: (v) => {
       prefs.set("lang", v);
+      shareLangWithSW();
       setTimeout(() => location.reload(), 300);
     },
     theme: (v) => (prefs.set("theme", v), emit("prefs:changed")),
@@ -214,7 +215,7 @@ async function identities(body) {
   body.querySelectorAll("[data-del]").forEach(
     (b) =>
       (b.onclick = async () => {
-        if (!(await confirmDialog({ title: "删除这个身份？", message: `「${esc(label(b.dataset.del))}」的显示名和签名将被删除。`, confirmLabel: "删除", danger: true }))) return;
+        if (!(await confirmDialog({ title: "删除这个身份？", message: `「${label(b.dataset.del)}」的显示名和签名将被删除。`, confirmLabel: "删除", danger: true }))) return;
         await api(`/identities/${encodeURIComponent(b.dataset.del)}`, { method: "DELETE" }).catch(toastError);
         identities(body);
       }),
@@ -256,6 +257,7 @@ function identityModal(existing, done) {
         },
       },
     ],
+    onClose: () => editor.destroy(),
   });
 }
 
@@ -302,6 +304,7 @@ async function templates(body) {
           },
         },
       ],
+      onClose: () => editor.destroy(),
     });
   };
   body.querySelector("[data-new]").onclick = () => edit(null);
@@ -684,7 +687,9 @@ async function delivery(body) {
       <div class="supp-list"></div>
     </section>`;
   body.querySelector("[data-refresh]")?.addEventListener("click", async (e) => {
-    e.currentTarget.disabled = true;
+    // await 之后 e.currentTarget 已经是 null：先记下按钮
+    const btn = e.currentTarget;
+    btn.disabled = true;
     try {
       const r = await api("/delivery/refresh", { body: {} });
       if (r.needsScope) toast("缺少 analytics.read 权限", { type: "error" });
@@ -692,7 +697,7 @@ async function delivery(body) {
     } catch (err) {
       toastError(err);
     }
-    e.currentTarget.disabled = false;
+    btn.disabled = false;
   });
   const load = async () => {
     const box = body.querySelector(".supp-list");

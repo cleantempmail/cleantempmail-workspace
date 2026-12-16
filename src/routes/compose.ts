@@ -4,7 +4,7 @@ import type { AppEnv, Env, Scope } from "../env";
 import { parseRefs, storeSent, type SentAttachment, type StoredBody } from "../mail";
 import { resendMessageId, SendError, sendVia, type Outgoing, type Provider } from "../providers";
 import { canUseAddress, FULL, messageScopeSql, parseScope } from "../scope";
-import { b64encode, domainOf, isEmail, logEvent, now, placeholders, randomId } from "../util";
+import { b64encode, domainOf, isEmail, logEvent, now, placeholders, randomId, sha256hex } from "../util";
 import { blobs } from "../storage";
 
 export const compose = new Hono<AppEnv>();
@@ -95,11 +95,12 @@ compose.get("/contacts", async (c) => {
   const q = (c.req.query("q") ?? "").trim().toLowerCase();
   // LIKE 模式最长 50 字节（D1 限制）
   const like = `%${q.replace(/[%_]/g, "").slice(0, 40)}%`;
-  const scopeSql = s.scope.all ? "1=1" : s.scope.domains.length ? `domain IN (${placeholders(s.scope.domains.length)})` : "0";
+  // 授权的域名整体作为一个 JSON 参数（域名再多也不会超过 D1 每条语句 100 个绑定参数的上限）
+  const scopeSql = s.scope.all ? "1=1" : s.scope.domains.length ? "domain IN (SELECT value FROM json_each(?))" : "0";
   // 沿 (n DESC, last_at DESC) 索引扫描，凑够即停；同一地址在多个域名下各有一行，取回后再去重
   const { results } = await c.env.DB.prepare(
     `SELECT address, name FROM contacts WHERE ${scopeSql} AND (address LIKE ? OR lower(name) LIKE ?) ORDER BY n DESC, last_at DESC LIMIT 24`,
-  ).bind(...(s.scope.all ? [] : s.scope.domains), like, like).all<{ address: string; name: string | null }>();
+  ).bind(...(!s.scope.all && s.scope.domains.length ? [JSON.stringify(s.scope.domains)] : []), like, like).all<{ address: string; name: string | null }>();
   const seen = new Map<string, { address: string; name: string | null }>();
   for (const r of results) {
     const cur = seen.get(r.address);
@@ -180,6 +181,8 @@ export interface SendRequest {
   attachments?: AttachmentRef[];
   draftId?: string;
   sendAt?: number; // 定时发送（秒级时间戳）
+  // 撤销倒计时的秒数，由服务端代管（见 POST /send）
+  hold?: number;
 }
 
 export class HttpError extends Error {
@@ -298,8 +301,13 @@ export async function performSend(
     }
   }
 
-  // 自己生成 Message-ID：对方回复时 In-Reply-To 指向它，才能可靠地归到同一个会话
-  const ownMessageId = `<${randomId(12)}.${Date.now().toString(36)}@${domainOf(from)}>`;
+  // 自己生成 Message-ID：对方回复时 In-Reply-To 指向它，才能可靠地归到同一个会话。
+  // 带草稿 id 的发送（Resend 用它做 Idempotency-Key）：Message-ID 由草稿 id + 发件地址算出，
+  // 重试时请求内容完全相同，Resend 按幂等返回第一次的结果；每次随机生成的话内容不同，Resend 会回 409
+  const idempotencyKey = req.draftId ? `draft-${req.draftId}` : undefined;
+  const ownMessageId = idempotencyKey
+    ? `<${(await sha256hex(`${idempotencyKey}\n${from}`)).slice(0, 32)}@${domainOf(from)}>`
+    : `<${randomId(12)}.${Date.now().toString(36)}@${domainOf(from)}>`;
   const outgoing: Outgoing = {
     from: { email: from, name: req.fromName?.trim() || undefined },
     to,
@@ -311,7 +319,7 @@ export async function performSend(
     headers,
     messageId: ownMessageId,
     attachments: attachments.map((a) => ({ filename: a.filename, type: a.type, content: b64encode(a.data) })),
-    idempotencyKey: req.draftId ? `draft-${req.draftId}` : undefined,
+    idempotencyKey,
   };
   let provider: Provider = usable[0];
   let providerMessageId: string | null = null;
@@ -325,7 +333,8 @@ export async function performSend(
       const next = usable[i + 1];
       if (!next || !(e instanceof SendError) || !e.failover) {
         // 备用也失败了：把主服务的失败原因一起带上，方便排查
-        if (i > 0 && e instanceof SendError) throw new SendError(`${via}；备用 ${e.message}`, e.code);
+        // 保留 failover：两个服务都是暂时性失败时，定时发送还要按它决定是否稍后重试
+        if (i > 0 && e instanceof SendError) throw new SendError(`${via}；备用 ${e.message}`, e.code, e.failover);
         throw e;
       }
       console.warn(`send failover ${provider} → ${next}`, e.code, e.message);
@@ -387,8 +396,46 @@ compose.post("/send", async (c) => {
       if (req.draftId) await c.env.DB.prepare("DELETE FROM drafts WHERE id = ? AND owner = ?").bind(req.draftId, s.userId).run();
       return c.json({ ok: true, scheduled: id, sendAt: Math.floor(req.sendAt) });
     }
+    // 撤销倒计时由服务端代管：邮件先存成一条定时发送，倒计时结束时前端调用 /scheduled/:id/send 立即发出，
+    // 撤销就是取消这条定时发送。倒计时内关掉页面，定时任务会在稍后发出。
+    // 用于正文较大的邮件：关页面时浏览器只允许发送 64 KB 以内的请求，没法像小邮件那样在关闭时直接发出。
+    // 到期时间多留 30 秒，页面还开着时由页面发出，不和定时任务抢；草稿保留到发出成功（和直接发送一样）
+    if (req.hold && !req.sendAt) {
+      validateSend(req, s.scope);
+      const hold = Math.min(Math.max(Math.floor(Number(req.hold)) || 0, 1), 60);
+      const id = randomId(12);
+      await c.env.DB.prepare("INSERT INTO scheduled (id, owner, payload, send_at, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, s.userId, JSON.stringify(req), now() + hold + 30, now())
+        .run();
+      return c.json({ ok: true, held: id });
+    }
     return c.json({ ok: true, ...(await performSend(c.env, req, s.scope, s.userId)) });
   } catch (e) {
+    if (e instanceof HttpError) return c.json({ error: e.message }, e.status as 400);
+    throw e;
+  }
+});
+
+// 撤销倒计时结束：立即发出服务端代管的邮件（见 POST /send 的 hold）
+compose.post("/scheduled/:id/send", async (c) => {
+  const s = c.get("session");
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare(
+    "UPDATE scheduled SET status = 'sending', claimed_at = ?, attempts = attempts + 1 WHERE id = ? AND owner = ? AND status = 'pending' RETURNING payload",
+  ).bind(now(), id, s.userId).first<{ payload: string }>();
+  if (!row) {
+    // 定时任务已经领走了（页面卡住很久才走到这里），它会发出
+    const other = await c.env.DB.prepare("SELECT status FROM scheduled WHERE id = ? AND owner = ?").bind(id, s.userId).first<{ status: string }>();
+    if (other && other.status !== "failed") return c.json({ ok: true, queued: true });
+    return c.json({ error: "这封邮件已撤销或不存在" }, 404);
+  }
+  try {
+    const res = await performSend(c.env, JSON.parse(row.payload), s.scope, s.userId);
+    await c.env.DB.prepare("UPDATE scheduled SET status = 'sent' WHERE id = ?").bind(id).run();
+    return c.json({ ok: true, ...res });
+  } catch (e) {
+    // 失败：去掉这条记录，和直接发送失败一样，草稿还在，前端提示重新编辑
+    await c.env.DB.prepare("DELETE FROM scheduled WHERE id = ?").bind(id).run();
     if (e instanceof HttpError) return c.json({ error: e.message }, e.status as 400);
     throw e;
   }
@@ -398,7 +445,9 @@ compose.get("/scheduled", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT id, payload, send_at, status, error, created_at FROM scheduled WHERE owner = ? AND status != 'sent' ORDER BY send_at")
     .bind(c.get("session").userId)
     .all<any>();
-  return c.json(results.map((r) => ({ ...r, payload: JSON.parse(r.payload) })));
+  const list = results.map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
+  // 还在撤销倒计时里的邮件不算定时发送，不在草稿箱里列出（草稿本身还在）
+  return c.json(list.filter((r) => !(r.payload.hold && (r.status === "pending" || r.status === "sending"))));
 });
 
 // 取消定时发送：返回原内容，前端可以重新打开编辑

@@ -72,7 +72,7 @@ describe("收信", () => {
     let row = sql(`SELECT parse_error, snippet FROM messages WHERE message_id = '${m.messageId}'`)[0];
     assert.equal(row.parse_error, null);
     assert.match(row.snippet, /续传正文/);
-    sql(`UPDATE messages SET parse_error = 'pending', created_at = created_at - 600 WHERE message_id = '${m.messageId}'`);
+    sql(`UPDATE messages SET parse_error = 'pending', created_at = created_at - 600, ingested_at = ingested_at - 600 WHERE message_id = '${m.messageId}'`);
     await cron();
     row = sql(`SELECT parse_error FROM messages WHERE message_id = '${m.messageId}'`)[0];
     assert.equal(row.parse_error, "timeout");
