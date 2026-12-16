@@ -634,7 +634,6 @@ async function bulk(action, anchor) {
   const ids = [...store.list.selected];
   if (action === "label") return labelEditor(anchor, ids, [], () => loadList({ silent: true }));
   if (action === "snooze") return snoozeMenu(anchor, ids);
-  if (action === "delete_spam") return threadAction(ids, "spam_delete");
   if (action === "star") {
     const allStar = ids.every((id) => store.list.threads.find((t) => t.thread_id === id)?.any_star);
     return threadAction(ids, allStar ? "unstar" : "star");
@@ -768,6 +767,8 @@ const DONE_TEXT = {
 
 export async function threadAction(tids, action, { silent = false, until, labelId, blockSender } = {}) {
   if (!tids.length) return;
+  // 垃圾邮件视图的按钮（批量栏和每行的快捷按钮）用的是 delete_spam
+  if (action === "delete_spam") action = "spam_delete";
   const L = store.list;
   const view = store.route.view;
   // 垃圾邮件里的"永久删除"只删除被判为垃圾的邮件，同一会话里的正常往来和已发送都保留

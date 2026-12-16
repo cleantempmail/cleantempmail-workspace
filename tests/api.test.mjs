@@ -147,6 +147,12 @@ describe("整理操作", () => {
     assert.equal(left[0].spam, 0);
   });
 
+  test("不认识的整理操作返回错误，不会假装成功", async () => {
+    const t = await findThread("混合会话");
+    const r = await c.req("/api/threads/action", { body: { threadIds: [t.thread_id], action: "delete_spam" } });
+    assert.equal(r.status, 400);
+  });
+
   test("幽灵会话（汇总还在、邮件已删）：打开时自动修好，每天的任务也会清理", async () => {
     const ghost = (id) => sql(`INSERT INTO threads (thread_id, sort_at, last_at, subject, n_trash, trash_at) VALUES ('${id}', strftime('%s','now'), strftime('%s','now'), 'ghost', 1, strftime('%s','now'))`);
     ghost("ghost-open");
