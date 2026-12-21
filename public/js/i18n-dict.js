@@ -929,6 +929,12 @@ export const EXACT = {
   "发件 DNS（SPF / DKIM / 退信）": "Sending DNS (SPF / DKIM / bounces)",
   "发件（Resend）": "Sending (Resend)",
   "由 Resend 验证，可在域名卡片中刷新状态": "Verified by Resend; refresh the status from the domain card",
+  "其他路由规则": "Other routing rules",
+  "没有，所有地址的邮件都进入本应用": "None; mail to every address reaches this app",
+  "直接丢弃，不会进入本应用": "Dropped; doesn't reach this app",
+  "这些地址的邮件不会进入本应用": "Mail to these addresses doesn't reach this app",
+  "Cloudflare 里有优先于 Catch-all 的路由规则。不需要的话，到 Cloudflare 控制台「电子邮件路由 → 路由规则」里停用，然后点「健康检查」刷新。":
+    "Cloudflare has routing rules that take priority over the catch-all. If you don't need them, disable them in the Cloudflare dashboard under Email Routing → Routing rules, then click “Health check” to refresh.",
 
   // ---- Backend: API errors (src/**/*.ts) ----
   "缺少 APP_SECRET，无法解密": "APP_SECRET is missing, so the data can't be decrypted",
@@ -1316,6 +1322,10 @@ export const PATTERNS = [
   [/^Resend 状态：(.+)$/, "Resend status: $1"],
   [/^状态：(.+)$/, "Status: $1"],
   [/^存在其他邮件服务的 MX：(.+)$/, "MX records from another email service: $1"],
+  [/^路由规则：(.+)$/, "Routing rule: $1"],
+  [/^转发到 (.+)，不会进入本应用$/, "Forwarded to $1; doesn't reach this app"],
+  [/^交给 Worker (.+)，不会进入本应用$/, "Handled by Worker $1; doesn't reach this app"],
+  [/^由规则处理（(.+)），不会进入本应用$/, "Handled by a rule ($1); doesn't reach this app"],
   [/^有 1 条冲突需手动处理$/, "1 conflict needs to be fixed manually"],
   [/^有 (\d+) 条冲突需手动处理$/, "$1 conflicts need to be fixed manually"],
   [/^缺少 1 条记录$/, "1 record missing"],

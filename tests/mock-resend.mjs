@@ -1,13 +1,21 @@
 // 模拟外部接口：
 //   /…        Resend：记录发出的邮件，返回 id 和 message_id
-//   /cf/…     Cloudflare：域名、MX 记录、Email Routing、Catch-all（只实现添加域名用到的部分）
+//   /cf/…     Cloudflare：域名、MX 记录、Email Routing、路由规则、Catch-all（只实现添加域名用到的部分）
 import { createServer } from "node:http";
 
 // Cloudflare 的状态：mx.test 和 fail.test 都有第三方 MX；fail.test 无论如何都开启不了 Email Routing
 function cloudflare() {
   let seq = 0;
   const zones = {
-    "z-mx": { id: "z-mx", name: "mx.test", account: { id: "a1" }, routing: false, dns: [], catchAll: null },
+    // mx.test 原来就有一条转发规则（优先于 catch-all），还有一条已停用的、一条交给本应用的（这两条不算拦截）
+    "z-mx": {
+      id: "z-mx", name: "mx.test", account: { id: "a1" }, routing: false, dns: [], catchAll: null,
+      rules: [
+        { enabled: true, priority: 0, matchers: [{ type: "literal", field: "to", value: "contact@mx.test" }], actions: [{ type: "forward", value: ["someone@elsewhere.test"] }] },
+        { enabled: false, priority: 1, matchers: [{ type: "literal", field: "to", value: "old@mx.test" }], actions: [{ type: "drop" }] },
+        { enabled: true, priority: 2, matchers: [{ type: "literal", field: "to", value: "app@mx.test" }], actions: [{ type: "worker", value: ["cf-mailbox"] }] },
+      ],
+    },
     "z-fail": { id: "z-fail", name: "fail.test", account: { id: "a1" }, routing: false, dns: [], catchAll: null },
     "z-perm": { id: "z-perm", name: "perm.test", account: { id: "a1" }, routing: false, dns: [], catchAll: null },
   };
@@ -56,6 +64,11 @@ function cloudflare() {
         for (const n of [1, 2, 3]) if (!z.dns.some((r) => r.content === `route${n}.mx.cloudflare.net`)) z.dns.push({ id: `r${++seq}`, type: "MX", name: z.name, content: `route${n}.mx.cloudflare.net`, priority: n });
         return ok({ enabled: true });
       }
+      if (rest === "/email/routing/rules" && method === "GET") {
+        if (!perms.rules) return denied();
+        const all = [...(z.rules ?? []), ...(z.catchAll ? [z.catchAll] : [])];
+        return [200, { success: true, errors: [], result: all, result_info: { page: 1, per_page: 50, count: all.length, total_count: all.length } }];
+      }
       if (rest === "/email/routing/rules/catch_all") {
         if (!perms.rules) return denied();
         if (method === "PUT") z.catchAll = body;
@@ -78,6 +91,11 @@ export async function startMockResend() {
     };
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/cf/__state") return json(200, cf.zones);
+    if (url.pathname === "/cf/__rules") {
+      const { zone, rules } = JSON.parse(body || "{}");
+      cf.zones[zone].rules = rules;
+      return json(200, { ok: true });
+    }
     if (url.pathname === "/cf/__perm") return (Object.assign(cf.perms, JSON.parse(body || "{}")), json(200, cf.perms));
     if (url.pathname.startsWith("/cf/")) {
       const [status, data] = cf.handle(req.method, url.pathname.slice(3), url, body ? JSON.parse(body) : undefined);

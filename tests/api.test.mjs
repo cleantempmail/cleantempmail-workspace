@@ -317,6 +317,21 @@ describe("添加域名", () => {
     assert.equal(z.catchAll.actions[0].type, "worker");
     assert.ok(sql("SELECT value FROM settings WHERE key = 'mx_backup:z-mx'")[0].value.includes("aspmx.l.google.com"), "旧 MX 已备份");
     assert.equal(sql("SELECT receive_status FROM domains WHERE name = 'mx.test'")[0].receive_status, "active");
+    assert.deepEqual(r.intercepts, [{ to: "contact@mx.test", action: "forward", target: ["someone@elsewhere.test"] }], "提醒原有的转发规则");
+  });
+
+  test("精确匹配某个地址的路由规则抢在 catch-all 前面：域名列表和健康检查里提醒，停用后不再提醒", async () => {
+    const d = (await c.api("/domains")).find((x) => x.name === "mx.test");
+    assert.deepEqual(JSON.parse(d.route_intercepts), [{ to: "contact@mx.test", action: "forward", target: ["someone@elsewhere.test"] }]);
+    const rule = (await c.api("/domains/mx.test/health")).find((i) => i.key === "rules");
+    assert.equal(rule.ok, false);
+    assert.equal(rule.label, "路由规则：contact@mx.test");
+    assert.equal(rule.detail, "转发到 someone@elsewhere.test，不会进入本应用");
+    // 用户在 Cloudflare 里停用了这条规则：重新检查后不再提醒
+    await fetch(`${MOCK}/cf/__rules`, { method: "POST", body: JSON.stringify({ zone: "z-mx", rules: [] }) });
+    const again = (await c.api("/domains/mx.test/health")).filter((i) => i.key === "rules");
+    assert.deepEqual(again.map((i) => i.ok), [true]);
+    assert.equal(sql("SELECT route_intercepts FROM domains WHERE name = 'mx.test'")[0].route_intercepts, null);
   });
 
   test("删掉旧 MX 后仍然开启失败：把旧 MX 恢复回去", async () => {

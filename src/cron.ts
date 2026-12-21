@@ -4,7 +4,7 @@ import { ownerCf, purgeExpiredSessions } from "./auth";
 import type { Env } from "./env";
 import { finalizeStale, purgeMessages, retryBlobTrash } from "./mail";
 import { runScheduled } from "./routes/compose";
-import { refreshPendingSending } from "./provision";
+import { refreshNextIntercepts, refreshPendingSending } from "./provision";
 import { refreshDelivery } from "./routes/org";
 import { backfillPending, backfillStep, reconcileStats, repairMissingThreads, touch } from "./threads";
 import { getSetting, logEventOnce, now, placeholders, setSetting } from "./util";
@@ -37,6 +37,8 @@ export async function everyMinute(env: Env): Promise<void> {
     if (owner && (owner.scope === undefined || owner.scope.split(/\s+/).includes("analytics.read"))) {
       await refreshDelivery(env, owner.cf).catch((e) => console.warn("delivery refresh", e?.message));
     }
+    // 轮流检查一个域名上抢在 catch-all 前面的路由规则（域名卡片据此提醒）
+    if (owner) await refreshNextIntercepts(env, owner.cf).catch((e) => console.warn("route rules", e?.message));
   }
 }
 

@@ -328,6 +328,32 @@ function fallbackRow(d, admin, settings) {
   return `<div class="dc-row"><span class="dc-label">${icon("shield")}备用</span>${info}${sw}</div>`;
 }
 
+// 优先于 Catch-all 的路由规则（例如以前在 Cloudflare 里设置的转发）：这些地址的邮件不会进入本应用
+function interceptText(i) {
+  const t = (i.target || []).join("、");
+  if (i.action === "forward") return `转发到 ${t}，不会进入本应用`;
+  if (i.action === "worker") return `交给 Worker ${t}，不会进入本应用`;
+  if (i.action === "drop") return "直接丢弃，不会进入本应用";
+  return `由规则处理（${i.action}），不会进入本应用`;
+}
+
+function interceptNotice(list, cls = "") {
+  return `<div class="notice warn sm ${cls}">${icon("alert")}<div>
+    <b>这些地址的邮件不会进入本应用</b>
+    <ul class="mx-list">${list.map((i) => `<li><code>${esc(i.to)}</code> <span>${esc(interceptText(i))}</span></li>`).join("")}</ul>
+    <p>Cloudflare 里有优先于 Catch-all 的路由规则。不需要的话，到 Cloudflare 控制台「电子邮件路由 → 路由规则」里停用，然后点「健康检查」刷新。</p>
+  </div></div>`;
+}
+
+function parseIntercepts(v) {
+  try {
+    const list = JSON.parse(v || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 function statusChip(s, okText = "可用") {
   return (
     { active: `<span class="status ok">${okText}</span>`, pending: `<span class="status warn">验证中</span>`, error: `<span class="status err">失败</span>`, none: `<span class="status off">未开通</span>` }[s] ??
@@ -363,6 +389,7 @@ export async function renderDomainsPage(el) {
             </div>
             ${d.send_detail && d.send_status !== "active" ? `<div class="dc-detail">${esc(d.send_detail)}</div>` : ""}
             ${d.fallback_provider && d.fallback_detail && d.fallback_status !== "active" ? `<div class="dc-detail"><b>备用：</b>${esc(d.fallback_detail)}</div>` : ""}
+            ${admin && parseIntercepts(d.route_intercepts).length ? interceptNotice(parseIntercepts(d.route_intercepts), "dc-intercepts") : ""}
             <div class="dc-foot">
               <a class="btn sm ghost" href="#/domain/${encodeURIComponent(d.name)}">${icon("mail")}查看邮件</a>
               ${admin ? `<button class="btn sm ghost" data-health="${esc(d.name)}" ${store.me.canManage ? "" : "disabled"}>${icon("stethoscope")}健康检查</button>` : ""}
@@ -562,6 +589,7 @@ async function provision(m, zoneId, name, replaceMx = false) {
       <h4>${r.ok ? icon("check", "ok-ic") : icon("alert", "err-ic")}${esc(name)} ${r.ok ? "已配置完成" : "配置未完成"}</h4>
       <ul class="steps result">${r.steps.map((s) => `<li class="${s.ok ? "done" : "fail"}"><span class="step-ic">${icon(s.ok ? "check" : "alert")}</span><div><b>${esc(s.step)}</b>${s.detail ? `<span>${esc(s.detail)}</span>` : ""}</div></li>`).join("")}</ul>
       ${r.ok ? `<div class="notice info">${icon("sparkles")}<span>现在发到 <b>任意地址@${esc(name)}</b> 的邮件都会进入收件箱，回复时会自动使用收件地址。</span></div>` : ""}
+      ${r.ok && r.intercepts?.length ? interceptNotice(r.intercepts) : ""}
       <div class="modal-inline-actions"><button class="btn primary" data-done>完成</button></div></div>`;
     m.body.querySelector("[data-done]").onclick = () => m.close();
     emit("domains:refresh");
