@@ -195,6 +195,21 @@ describe("设置", () => {
     await page.context().close();
   });
 
+  test("域名卡片提醒被其他路由规则接管的地址", async () => {
+    const [{ name }] = sql("SELECT name FROM domains ORDER BY name LIMIT 1");
+    sql(`UPDATE domains SET route_intercepts = '[{"to":"contact@${name}","action":"forward","target":["x@elsewhere.test"]}]' WHERE name = '${name}'`);
+    try {
+      const page = await open();
+      await page.goto(BASE + "/#/domains");
+      const notice = page.locator(`.domain-card[data-domain="${name}"] .dc-intercepts`);
+      await notice.waitFor();
+      assert.match(await notice.innerText(), new RegExp(`contact@${name.replace(/\./g, "\\.")}\\s+转发到 x@elsewhere\\.test，不会进入本应用`));
+      await page.context().close();
+    } finally {
+      sql(`UPDATE domains SET route_intercepts = NULL WHERE name = '${name}'`);
+    }
+  });
+
   test("系统状态页可以打开", async () => {
     const page = await open();
     await page.goto(BASE + "/#/settings/system");

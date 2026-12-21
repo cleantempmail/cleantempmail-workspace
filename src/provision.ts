@@ -16,9 +16,67 @@ export interface ProvisionResult {
   steps: Step[];
   // 域名已有第三方 MX（如 Google Workspace）时需要用户确认后才能继续
   conflict?: { mx: { name: string; content: string; priority?: number }[] };
+  // 优先于 catch-all 的其他路由规则（这些地址的邮件不会进入本应用）
+  intercepts?: RouteIntercept[];
 }
 
 const isCfRoutingMx = (content: string) => /(^|\.)mx\.cloudflare\.net\.?$/i.test(content);
+
+// 精确匹配某个地址的路由规则优先于 catch-all：这些地址的邮件被转发、丢弃或交给别的 Worker，不会进入本应用
+export interface RouteIntercept {
+  to: string;
+  action: string; // forward | drop | worker | 其他
+  target: string[];
+}
+
+interface RoutingRule {
+  enabled: boolean;
+  matchers?: { type: string; field?: string; value?: string }[];
+  actions?: { type: string; value?: string[] }[];
+}
+
+export async function routeIntercepts(env: Env, cf: Cf, zoneId: string): Promise<RouteIntercept[]> {
+  const worker = await workerName(env);
+  const rules = await cf.all<RoutingRule>(`/zones/${zoneId}/email/routing/rules`);
+  return rules
+    .filter((r) => r.enabled && r.matchers?.length && !r.matchers.some((m) => m.type === "all"))
+    .filter((r) => !r.actions?.length || !r.actions.every((a) => a.type === "worker" && a.value?.includes(worker)))
+    .map((r) => {
+      const act = r.actions?.find((a) => !(a.type === "worker" && a.value?.includes(worker))) ?? r.actions?.[0];
+      return { to: r.matchers!.map((m) => m.value).filter(Boolean).join(", ") || "?", action: act?.type ?? "drop", target: act?.value ?? [] };
+    });
+}
+
+export function interceptText(i: RouteIntercept): string {
+  const t = i.target.join("、");
+  if (i.action === "forward") return `转发到 ${t}，不会进入本应用`;
+  if (i.action === "worker") return `交给 Worker ${t}，不会进入本应用`;
+  if (i.action === "drop") return "直接丢弃，不会进入本应用";
+  return `由规则处理（${i.action}），不会进入本应用`;
+}
+
+async function saveIntercepts(env: Env, domain: string, list: RouteIntercept[]): Promise<void> {
+  await env.DB.prepare("UPDATE domains SET route_intercepts = ? WHERE name = ?").bind(list.length ? JSON.stringify(list) : null, domain).run();
+}
+
+// 定时任务每次轮流检查一个域名：之后在 Cloudflare 控制台新加或停用的规则也能反映到域名卡片上
+export async function refreshNextIntercepts(env: Env, cf: Cf): Promise<void> {
+  const cursor = (await getSetting(env, "route_check_cursor")) ?? "";
+  type Row = { name: string; zone_id: string };
+  const row =
+    (await env.DB.prepare("SELECT name, zone_id FROM domains WHERE name > ? ORDER BY name LIMIT 1").bind(cursor).first<Row>()) ??
+    (await env.DB.prepare("SELECT name, zone_id FROM domains ORDER BY name LIMIT 1").first<Row>());
+  if (!row) return;
+  await setSetting(env, "route_check_cursor", row.name);
+  await refreshIntercepts(env, cf, row.name, row.zone_id);
+}
+
+// 重新读取并保存一个域名的拦截规则；读不到时保留原来的记录
+export async function refreshIntercepts(env: Env, cf: Cf, domain: string, zoneId: string): Promise<RouteIntercept[] | null> {
+  const list = await routeIntercepts(env, cf, zoneId).catch(() => null);
+  if (list) await saveIntercepts(env, domain, list);
+  return list;
+}
 
 // 权限不足时说清楚缺哪项、怎么补（API 令牌在 Cloudflare 里编辑权限后，令牌本身不变）
 function errText(e: any, perm: string): string {
@@ -126,7 +184,9 @@ export async function provisionDomain(
   // 4. 发件：优先 Cloudflare；账户只能发给已验证地址（Workers Free）或开通失败时，改用 Resend（如已配置 Key）
   const sendSteps = await setupSending(env, cf, domain, zoneId, opts.preferProvider);
   steps.push(...sendSteps);
-  return { ok: true, domain, steps };
+  // 5. 域名上原有的、精确匹配某个地址的规则会抢在 catch-all 前面（例如以前设置的转发），提醒用户
+  const intercepts = (await refreshIntercepts(env, cf, domain, zoneId)) ?? [];
+  return { ok: true, domain, steps, ...(intercepts.length ? { intercepts } : {}) };
 }
 
 async function restoreMx(cf: Cf, zoneId: string, records: { name: string; content: string; priority?: number }[]): Promise<boolean> {
@@ -550,6 +610,12 @@ export async function checkHealth(env: Env, cf: Cf, domain: string): Promise<Hea
   const worker = await workerName(env);
   const caOk = Boolean(catchAll?.enabled && catchAll.actions?.some((a) => a.type === "worker" && a.value?.includes(worker)));
   items.push({ key: "catchall", label: "Catch-all → 本应用", ok: caOk, detail: caOk ? "正常" : "未指向本 Worker", fixable: true });
+
+  // 其他路由规则：不自动修复（可能是有意设置的转发），逐条列出，由用户在 Cloudflare 控制台决定是否停用
+  const intercepts = await refreshIntercepts(env, cf, domain, z);
+  if (!intercepts) items.push({ key: "rules", label: "其他路由规则", ok: false, detail: "无法读取" });
+  else if (!intercepts.length) items.push({ key: "rules", label: "其他路由规则", ok: true, detail: "没有，所有地址的邮件都进入本应用" });
+  else for (const i of intercepts) items.push({ key: "rules", label: `路由规则：${i.to}`, ok: false, detail: interceptText(i) });
 
   const txt = await cf.dnsRecords(z, "TXT", domain).catch(() => []);
   const spf = txt.filter((r) => /v=spf1/i.test(r.content));
