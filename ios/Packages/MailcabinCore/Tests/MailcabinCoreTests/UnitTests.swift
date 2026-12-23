@@ -117,13 +117,23 @@ private func provider() -> OAuthProvider {
         NewMail(id: "\(at)", from_name: name, from_addr: "a@b.c", subject: subject, mailbox: "me@x.com", thread_id: "t", created_at: at)
     }
 
-    @Test func text() {
-        #expect(NotificationText([]) == nil)
-        #expect(NotificationText([mail("你好", at: 1)]) == NotificationText([mail("你好", at: 1)]))
-        let many = NotificationText([mail("旧", at: 1), mail("新", at: 3), mail("中", at: 2)])
-        #expect(many?.title == "小明" && many?.body == "新\n还有 2 封新邮件")
-        let bare = NotificationText([mail("", at: 1, name: nil)])
-        #expect(bare?.title == "a@b.c" && bare?.body == "（没有主题）")
+    @Test("每封信各提一次；离线攒下的说明还有几封") func choose() {
+        let all = [mail("旧", at: 1), mail("新", at: 3), mail("中", at: 2)]
+        #expect(NewMailNotice.choose(from: [], shown: []) == nil)
+        let first = NewMailNotice.choose(from: all, shown: [])
+        #expect(first?.mail.subject == "新" && first?.others == 2)
+        let second = NewMailNotice.choose(from: all, shown: ["3.0"])
+        #expect(second?.mail.subject == "中" && second?.others == 1)
+        let repeated = NewMailNotice.choose(from: all, shown: ["1.0", "2.0", "3.0"])
+        #expect(repeated?.mail.subject == "新" && repeated?.others == 0)
+    }
+
+    @Test("文字：有正文时主题在第二行；没有正文、没有主题、没有名字也能看懂") func text() {
+        let full = NewMailNotice(mail("你的验证码", at: 1), others: 0, text: "你的验证码\n\n验证码是  482913\n> 引用的旧内容\nhttps://example.com/\(String(repeating: "x", count: 60))")
+        #expect(full.title == "小明" && full.subtitle == "你的验证码" && full.body == "验证码是 482913")
+        let bare = NewMailNotice(mail("", at: 1, name: nil), others: 1, text: nil)
+        #expect(bare.title == "a@b.c" && bare.subtitle == "" && bare.body == "（没有主题）\n还有 1 封新邮件")
+        #expect(NewMailNotice(mail("长信", at: 1), others: 0, text: String(repeating: "字", count: 500)).body.count == 181)
     }
 }
 
@@ -142,4 +152,73 @@ private func provider() -> OAuthProvider {
     #expect(DomainInspector.isCloudflareMX("ROUTE3.MX.CLOUDFLARE.NET"))
     #expect(!DomainInspector.isCloudflareMX("mx.cloudflare.net.evil.com"))
     #expect(!DomainInspector.isCloudflareMX("fakemx.cloudflare.net"))
+}
+
+private func message(_ json: String) throws -> MailMessage { try JSONDecoder().decode(MailMessage.self, from: Data(json.utf8)) }
+
+@Suite("回复和转发") struct ReplyTests {
+    private let base = #"{"id":"m1","thread_id":"t1","folder":"inbox","mailbox":"me@x.com","from_addr":"ming@y.com","from_name":"小明 <VIP>","to_addrs":"[{\"name\":\"\",\"address\":\"me@x.com\"},{\"name\":\"Li\",\"address\":\"li@z.com\"}]","cc_addrs":"[{\"address\":\"boss@z.com\"}]","subject":"周末一起爬山吗","text":"周六早上八点南门见","created_at":1798000000,"attachments":[{"index":0,"filename":"a.pdf","mimeType":"application/pdf","size":10},{"index":1,"filename":"logo.png","mimeType":"image/png","size":5,"inline":true}]}"#
+
+    @Test("回复只发给来信人；全部回复带上其他人，不包括自己") func recipients() throws {
+        let m = try message(base)
+        let reply = ReplyBuilder.build(m, mode: .reply, quoteBody: "<p>原文</p>")
+        #expect(reply.mail.to == ["ming@y.com"] && reply.mail.cc.isEmpty && reply.mail.subject == "Re: 周末一起爬山吗" && reply.mail.replyToId == "m1" && reply.mail.from == "me@x.com")
+        #expect(ReplyBuilder.build(m, mode: .replyAll, quoteBody: "").mail.cc == ["li@z.com", "boss@z.com"])
+    }
+
+    @Test("引用跟随原文语言，名字里的尖括号要转义") func quote() throws {
+        let quote = ReplyBuilder.build(try message(base), mode: .reply, quoteBody: "<p>原文</p>", timeZone: TimeZone(identifier: "UTC")!).quote
+        #expect(quote.contains("写道：") && quote.contains("小明 &lt;VIP&gt;") && quote.contains("<blockquote><p>原文</p></blockquote>"))
+        #expect(!ReplyBuilder.quotesInChinese("Hello there, see you soon"))
+        #expect(!ReplyBuilder.quotesInChinese("今日はいい天気ですね。会議資料"))
+    }
+
+    @Test("转发带上附件，正文里的图片不算；已经有 Re: 的不重复加") func forward() throws {
+        let m = try message(base)
+        let forward = ReplyBuilder.build(m, mode: .forward, quoteBody: "")
+        #expect(forward.mail.to.isEmpty && forward.mail.replyToId == nil && forward.mail.subject == "Fwd: 周末一起爬山吗")
+        #expect(forward.mail.attachments == [OutgoingAttachment(messageId: "m1", index: 0, filename: "a.pdf", size: 10, type: "application/pdf")])
+        #expect(ReplyBuilder.build(try message(base.replacingOccurrences(of: "周末一起爬山吗", with: "RE：周末")), mode: .reply, quoteBody: "").mail.subject == "RE：周末")
+    }
+
+    @Test("回复自己发出的邮件：发给原来的收件人；对方指定了回复地址就用它") func special() throws {
+        #expect(ReplyBuilder.build(try message(base.replacingOccurrences(of: "\"inbox\"", with: "\"sent\"")), mode: .reply, quoteBody: "").mail.to == ["me@x.com", "li@z.com"])
+        #expect(ReplyBuilder.build(try message(base.replacingOccurrences(of: "\"thread_id\"", with: "\"reply_to\":\"support@y.com\",\"thread_id\"")), mode: .reply, quoteBody: "").mail.to == ["support@y.com"])
+    }
+}
+
+@Suite("数据和缓存") struct DataTests {
+    @Test("缺字段、类型不同的旧数据也能打开；存进缓存再取出来不变") func lenient() async throws {
+        let json = #"{"threads":[{"thread_id":"t1","any_star":1,"unread":2,"spam":false,"to_addrs":"[\"a@b.c\"]","participants":[{"name":"我","address":"me@x.com","me":true},{"name":"小明","address":"ming@y.com"}],"created_at":1798000000.5},{"thread_id":"t2"}],"next":null}"#
+        let page = try JSONDecoder().decode(MailboxClient.ThreadPage.self, from: Data(json.utf8))
+        #expect(page.threads.count == 2 && page.threads[0].starred && page.threads[0].isUnread && page.threads[0].title(sentView: false) == "小明" && page.threads[0].title(sentView: true) == "a@b.c")
+        #expect(page.threads[0].face.address == "ming@y.com")
+        let cache = MailCache(directory: URL.temporaryDirectory.appending(path: UUID().uuidString), limit: 3)
+        await cache.save(page, .list, "inbox")
+        #expect(await cache.load(.list, "inbox", as: MailboxClient.ThreadPage.self)?.threads == page.threads)
+        #expect(await cache.load(.thread, "inbox", as: MailboxClient.ThreadPage.self) == nil)
+        for i in 0..<6 { await cache.save(data: Data([1]), .html, "\(i)") }
+        await cache.prune()
+        #expect(await cache.size() == 3, "只留最近的 3 个")
+        await cache.clear()
+        #expect(await cache.size() == 0)
+    }
+
+    @Test("地址解析", arguments: [
+        ("小明 <Ming@Y.com>", "小明", "ming@y.com", true), ("\"Li, Lei\" <li@z.com>", "Li, Lei", "li@z.com", true), (" a@b.co, ", "", "a@b.co", true), ("not-an-address", "", "not-an-address", false),
+    ]) func addresses(raw: String, name: String, address: String, valid: Bool) throws {
+        let a = try #require(MailAddress(parsing: raw))
+        #expect(a.name == name && a.address == address && a.isValid == valid)
+    }
+
+    @Test("常用时间：晚上不再提供「今天晚些时候」，下周一不会是今天") func presets() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 10)))
+        let morning = TimePreset.all(.snooze, now: monday, calendar: calendar)
+        #expect(morning.map(\.name) == [.inOneHour, .laterToday, .tomorrowMorning, .tomorrowAfternoon, .nextMonday])
+        #expect(calendar.component(.day, from: morning.last!.date) == 28)
+        #expect(!TimePreset.all(.snooze, now: monday.addingTimeInterval(9 * 3600), calendar: calendar).contains { $0.name == .laterToday })
+        #expect(!TimePreset.all(.send, now: monday, calendar: calendar).contains { $0.name == .laterToday })
+    }
 }

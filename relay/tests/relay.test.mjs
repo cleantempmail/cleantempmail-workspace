@@ -44,10 +44,13 @@ async function register(token = TOKEN, env = "sandbox") {
 // 和邮箱服务的 notifyNewMail 发出的请求一样：空内容 + Web Push 的请求头
 const notify = (endpoint) => post(endpoint, { headers: { TTL: "86400", Urgency: "high", Topic: "new-mail", Authorization: "vapid t=x, k=y" } });
 
-test("登记后得到网址，里面看不出推送标识；同一台手机每次都不同", async () => {
-  const [a, b] = [await register(), await register()];
+test("登记后得到网址，里面看不出推送标识；同一台手机每次都相同，不同手机、不同环境不同", async () => {
+  const [a, b, other, prod] = [await register(), await register(), await register("ba".repeat(32)), await register(TOKEN, "production")];
   assert.match(a.endpoint, /^https:\/\/relay\.test\/p\/[\w-]+$/);
-  assert.ok(!a.endpoint.includes(TOKEN) && a.endpoint !== b.endpoint);
+  assert.ok(!a.endpoint.includes(TOKEN));
+  assert.equal(a.endpoint, b.endpoint);
+  assert.equal(new Set([a.endpoint, other.endpoint, prod.endpoint]).size, 3);
+  assert.notEqual(a.endpoint.split("/p/")[1].slice(0, 16), other.endpoint.split("/p/")[1].slice(0, 16), "不同内容的随机数不同");
   assert.equal((await register("zz")).status, 400);
   assert.equal((await register(TOKEN, "other")).status, 400);
 });

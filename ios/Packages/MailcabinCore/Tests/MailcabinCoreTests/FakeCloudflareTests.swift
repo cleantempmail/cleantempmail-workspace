@@ -114,14 +114,23 @@ struct FakeCloudflareTests {
         #expect(await inspector.attachAddress(zone: zone, deployment: deployment)?.host() == "mail.example-mail.com")
 
         try await fake.control("__deliver", ["to": "anything@example-mail.com", "subject": "欢迎"])
-        let threads = try await mailbox.threads()
-        let first = try #require(threads.first)
-        #expect(first.subject == "欢迎" && first.unread && first.mailbox == "anything@example-mail.com")
+        let first = try #require(try await mailbox.threads().threads.first)
+        #expect(first.subject == "欢迎" && first.isUnread && first.mailbox == "anything@example-mail.com")
         let poll = try await mailbox.poll(since: .distantPast)
-        #expect(poll.unread == 1 && NotificationText(poll.recent)?.title == "OpenAI")
-        let messages = try await mailbox.messages(thread: first.id)
-        #expect(messages.first?.text?.contains("482913") == true)
-        #expect(try await mailbox.threads().first?.unread == false, "打开后变成已读")
+        #expect(poll.unread == 1 && poll.recent.count == 1)
+        // 通知扩展：发件人、主题和正文开头；看过通知不等于看过邮件
+        let phone = MailboxAccount(deployment: .existing(deployment.url), domain: "example-mail.com", canSendToAnyone: true, session: login.session)
+        let store = SharedStore(testing: "test-\(UUID().uuidString)")
+        let (notice, unread) = try await phone.newMailNotice(store: store, http: fake.http)
+        #expect(unread == 1 && notice?.title == "OpenAI" && notice?.subtitle == "欢迎" && notice?.body.contains("482913") == true && notice?.thread == first.id)
+        #expect(store.shown == [try #require(poll.recent.first).id])
+        store.showsPreview = false
+        let hidden = try await phone.newMailNotice(store: store, http: fake.http).notice
+        #expect(hidden?.title == "" && hidden?.thread == first.id, "关掉预览后只剩会话编号，文字用推送自带的")
+        #expect(try await mailbox.threads().threads.first?.isUnread == true)
+        let messages = try await mailbox.thread(first.id).messages
+        #expect(messages.first?.text.contains("482913") == true)
+        #expect(try await mailbox.threads().threads.first?.isUnread == false, "打开后变成已读")
 
         // 所有权限都申请到了，也没有申请不存在的
         let state = try await fake.control("__state")
@@ -170,7 +179,7 @@ struct FakeCloudflareTests {
         let again = try await fake.deployer(api).deploy(account: first.deployment.accountID)
         #expect(again == first.deployment)
         #expect(try await secretOf(again.worker) == secret && secret != nil)
-        #expect(try await first.mailbox.threads().map(\.subject) == ["更新前的邮件"])
+        #expect(try await first.mailbox.threads().threads.map(\.subject) == ["更新前的邮件"])
         // 换手机：重新授权就能登录回来，不会再认领一次
         let login = try await MailboxClient(url: again.url, session: nil, http: fake.http).login(cloudflare: first.session.accessToken())
         #expect(!login.claimed)
@@ -187,8 +196,8 @@ struct FakeCloudflareTests {
         let ready = try await open()
         #expect(ready.deployment.storage == .r2)
         try await fake.control("__deliver", ["subject": "存在 R2"])
-        let thread = try #require(try await ready.mailbox.threads().first)
-        #expect(try await ready.mailbox.messages(thread: thread.id).first?.text?.contains("482913") == true)
+        let thread = try #require(try await ready.mailbox.threads().threads.first)
+        #expect(try await ready.mailbox.thread(thread.id).messages.first?.text.contains("482913") == true)
     }
 
     @Test("名字被用户自己的 Worker 占用：换一个名字，绝不覆盖") func nameTaken() async throws {
@@ -200,7 +209,7 @@ struct FakeCloudflareTests {
         let scripts = try await fake.control("__state")["scripts"] as? [String: [String: Any]]
         #expect((scripts?["mailcabin"]?["bindings"] as? [Any])?.count == 1, "原来的 Worker 没有被动过")
         try await fake.control("__deliver")
-        #expect(try await ready.mailbox.threads().count == 1, "收信规则指向实际的名字")
+        #expect(try await ready.mailbox.threads().threads.count == 1, "收信规则指向实际的名字")
     }
 
     @Test("域名正在用别的邮箱：先问用户，同意后才替换") func otherMail() async throws {
@@ -237,7 +246,7 @@ struct FakeCloudflareTests {
         )
         #expect(outcome == .ready)
         await resend.revoke()
-        let sent = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["friend@gmail.com"], subject: "第一封", text: "你好"))
+        let sent = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["friend@gmail.com"], subject: "第一封", text: "你好"), draft: "d1")
         #expect(sent.id != nil && sent.warning == nil)
         let state = try #require(try await fake.control("__state")["resend"] as? [String: Any])
         #expect((state["sent"] as? [[String: Any]])?.first?["to"] as? [String] == ["friend@gmail.com"])
@@ -247,7 +256,7 @@ struct FakeCloudflareTests {
         _ = try await connector.connect(domain: ready.zone.name, mailbox: ready.mailbox, resend: second, cloudflare: ready.session.accessToken(), interval: .milliseconds(200))
         let after = try #require(try await fake.control("__state")["resend"] as? [String: Any])
         #expect((after["keys"] as? [Any])?.count == 1)
-        _ = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["b@gmail.com"], subject: "第二封", text: "你好"))
+        _ = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["b@gmail.com"], subject: "第二封", text: "你好"), draft: "d2")
     }
 
     @Test("用网址和管理员密码连接已有的邮箱；密码不对时说明原因") func existingMailbox() async throws {
@@ -260,7 +269,7 @@ struct FakeCloudflareTests {
         await #expect { try await anonymous.login(password: "wrong-horse-9") } throws: { $0.localizedDescription.contains("密码不正确") }
         let session = try await anonymous.login(password: "correct-horse-9")
         try await fake.control("__deliver", ["subject": "老邮箱里的信"])
-        #expect(try await MailboxClient(url: ready.deployment.url, session: session, http: fake.http).threads().map(\.subject) == ["老邮箱里的信"])
+        #expect(try await MailboxClient(url: ready.deployment.url, session: session, http: fake.http).threads().threads.map(\.subject) == ["老邮箱里的信"])
     }
 
     @Test("自己域名的网址还没生效时自动改用备用网址；退出登录后会话立即失效") func fallbackAndLogout() async throws {
@@ -271,7 +280,7 @@ struct FakeCloudflareTests {
             deployment: ready.deployment, customURL: URL(string: "http://mail.not-live.invalid")!, domain: ready.zone.name, session: try #require(ready.mailbox.session)
         )
         try await fake.control("__deliver")
-        #expect(try await account.withClient(fake.http) { try await $0.threads() }.count == 1)
+        #expect(try await account.withClient(fake.http) { try await $0.threads() }.threads.count == 1)
         try await account.withClient(fake.http) { try await $0.logout() }
         await #expect { try await ready.mailbox.threads() } throws: { ($0 as? MailboxError)?.needsLogin == true }
     }
@@ -308,6 +317,91 @@ struct FakeCloudflareTests {
         try await fake.control("__deliver")
         try await Task.sleep(for: .milliseconds(500))
         #expect((try await fake.control("__state")["pushes"] as? [Any])?.isEmpty == true)
+    }
+
+    @Test("写信：附件、草稿、撤销、定时发送；发出后原草稿删除，附件完整") func writing() async throws {
+        try await fake.control("__reset")
+        try await fake.control("__set", json: ["free": false]) // 付费账户：直接用 Cloudflare 发
+        let ready = try await open()
+        let box = ready.mailbox
+        let file = Data((0..<5000).map { UInt8($0 % 251) })
+        let attachment = try await box.upload(file, filename: "报价 单.pdf", type: "application/pdf")
+        #expect(attachment.size == 5000)
+        let mail = OutgoingMail(from: "me@example-mail.com", fromName: "我", to: ["friend@gmail.com"], subject: "报价", html: "<p>见附件</p>", text: "见附件", attachments: [attachment])
+        try await box.save(mail, draft: "draft-a")
+        #expect(try await box.drafts().map(\.mail) == [mail], "草稿原样存回来")
+
+        // 撤销：倒计时内取消，信没有发出，草稿还在
+        let held = try #require(try await box.send(mail, draft: "draft-a", hold: 5).held)
+        #expect(try await box.scheduled().isEmpty, "倒计时里的不算定时发送")
+        try await box.cancelScheduled(held)
+        #expect(try await box.threads(.sent).threads.isEmpty)
+        #expect(try await box.drafts().count == 1)
+
+        // 真的发出
+        let again = try #require(try await box.send(mail, draft: "draft-a", hold: 5).held)
+        let sent = try await box.sendHeld(again)
+        #expect(try await box.drafts().isEmpty)
+        let detail = try await box.thread(try #require(sent.threadId))
+        let message = try #require(detail.messages.first)
+        #expect(message.isSent && message.to.map(\.address) == ["friend@gmail.com"] && message.files.map(\.filename) == ["报价 单.pdf"])
+        #expect(try await box.attachment(message: message.id, index: 0) == file)
+        #expect(try await box.html(message: message.id, images: false).contains("见附件"))
+
+        // 定时
+        let later = try await box.send(OutgoingMail(from: "me@example-mail.com", to: ["a@b.co"], subject: "明天发", text: "x"), draft: "draft-b", at: Date().addingTimeInterval(86400))
+        #expect(later.scheduled != nil)
+        #expect(try await box.scheduled().map(\.mail.subject) == ["明天发"])
+        try await box.cancelScheduled(try #require(later.scheduled))
+        #expect(try await box.scheduled().isEmpty)
+    }
+
+    @Test("整理：归档、星标、标签、稍后提醒、删除和搜索") func organizing() async throws {
+        try await fake.control("__reset")
+        let box = try await open().mailbox
+        for subject in ["发票 2026", "周末爬山", "Weekly report"] { try await fake.control("__deliver", ["subject": subject, "from": "a\(subject.count)@sender.test"]) }
+        func find(_ subject: String, _ folder: MailFolder = .inbox) async throws -> MailThread? { try await box.threads(folder).threads.first { $0.subject == subject } }
+        let invoice = try #require(try await find("发票 2026")).id
+        let hike = try #require(try await find("周末爬山")).id
+
+        try await box.act(.star, on: [invoice])
+        #expect(try await find("发票 2026", .starred)?.starred == true)
+        let label = MailLabel(name: "财务", color: "#12a150")
+        try await box.save(label)
+        try await box.act(.label, on: [invoice], label: label.id)
+        #expect(try await box.threads(.label(label.id)).threads.map(\.id) == [invoice])
+        #expect(try await box.labels() == [label])
+
+        try await box.act(.archive, on: [invoice])
+        #expect(try await find("发票 2026") == nil)
+        #expect(try await find("发票 2026", .archive) != nil)
+        try await box.act(.snooze, on: [hike], until: Date().addingTimeInterval(3600))
+        #expect(try await find("周末爬山", .snoozed)?.snoozeUntil != nil)
+        try await box.act(.unsnooze, on: [hike])
+        try await box.act(.trash, on: [hike])
+        #expect(try await box.threads(.trash).threads.map(\.id) == [hike])
+        #expect(try await box.thread(hike, trash: true).messages.count == 1)
+
+        #expect(try await box.threads(search: "发票").threads.map(\.id) == [invoice])
+        #expect(try await box.threads(filter: .unread).threads.map(\.subject) == ["Weekly report"])
+        let stats = try await box.stats()
+        #expect(stats.unread == 1 && stats.labels.first?.n == 1)
+        try await box.empty(spam: false)
+        #expect(try await box.threads(.trash).threads.isEmpty)
+    }
+
+    @Test("名字和签名、联系人；正文图片接口只能取图片") func directory() async throws {
+        try await fake.control("__reset")
+        let box = try await open().mailbox
+        try await box.save(MailIdentity(address: "*", name: "小罗", signature: "<p>祝好</p>"))
+        try await box.save(MailIdentity(address: "@example-mail.com", name: "Example"))
+        let all = try await box.identities()
+        #expect(MailIdentity.resolve("hi@example-mail.com", in: all).name == "Example")
+        #expect(MailIdentity.resolve("hi@example-mail.com", in: all).signature == "<p>祝好</p>")
+        try await fake.control("__deliver", ["from": "ming@friend.test", "name": "小明"])
+        #expect(try await box.contacts(matching: "ming") == [MailAddress(name: "小明", address: "ming@friend.test")])
+        await #expect(throws: URLError.self) { try await box.embedded(path: "/api/settings", query: nil) }
+        await #expect(throws: URLError.self) { try await box.embedded(path: "/auth/logout", query: nil) }
     }
 
     final class Stages: @unchecked Sendable {

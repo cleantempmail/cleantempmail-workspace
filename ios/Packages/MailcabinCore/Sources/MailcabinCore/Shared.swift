@@ -11,12 +11,30 @@ public struct SharedStore: Sendable {
         mailbox = KeychainItem(service: "mailcabin", account: "mailbox", group: keychain)
     }
 
+    /// 测试用：单独的设置空间
+    init(testing suite: String) {
+        group = suite
+        mailbox = KeychainItem(service: "mailcabin-test", account: suite, group: nil)
+    }
+
     private var defaults: UserDefaults? { group.flatMap(UserDefaults.init(suiteName:)) }
 
     /// 上次在应用里看收件箱的时间：通知只说这之后到的邮件
     public var lastSeen: Date {
         get { defaults?.object(forKey: "lastSeen") as? Date ?? Date().addingTimeInterval(-3600) }
         nonmutating set { defaults?.set(newValue, forKey: "lastSeen") }
+    }
+
+    /// 通知里显示发件人、主题和正文开头。关掉后只显示「有新邮件」
+    public var showsPreview: Bool {
+        get { defaults?.object(forKey: "showsPreview") as? Bool ?? true }
+        nonmutating set { defaults?.set(newValue, forKey: "showsPreview") }
+    }
+
+    /// 已经发过通知的邮件，避免同一封提两次
+    public var shown: Set<String> { Set(defaults?.stringArray(forKey: "shown") ?? []) }
+    public func markShown(_ id: String) {
+        defaults?.set(((defaults?.stringArray(forKey: "shown") ?? []).filter { $0 != id } + [id]).suffix(100).map(\.self), forKey: "shown")
     }
 }
 
