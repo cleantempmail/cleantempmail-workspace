@@ -2,7 +2,7 @@
 import { Cf, isPermissionError } from "./cf";
 import type { Env } from "./env";
 import { resendApi, resendDomains, resendFindOrCreateDomain, resendKey, resendRecordFqdn, type Provider, type ResendDomain } from "./providers";
-import { getSetting, now, setSetting, workerName } from "./util";
+import { encrypt, getSetting, now, setSetting, workerName } from "./util";
 
 export interface Step {
   step: string;
@@ -456,6 +456,34 @@ export async function refreshSendStatus(env: Env, domain: string): Promise<void>
   }
 }
 
+// ---------- 用 Resend 授权接好发件（手机应用） ----------
+// 手机带来的是 Resend 的短期授权（完整权限）：用它添加域名、写 DNS、触发验证，再换一个只能发信的密钥保存下来。
+// 授权本身不保存，手机在验证通过后会撤销它。
+export async function connectResend(env: Env, cf: Cf, domain: string, token: string): Promise<{ ok: boolean; status: string; steps: Step[] }> {
+  const row = await env.DB.prepare("SELECT zone_id FROM domains WHERE name = ?").bind(domain).first<{ zone_id: string }>();
+  if (!row) return { ok: false, status: "none", steps: [{ step: "开通 Resend 发件", ok: false, detail: "域名不存在" }] };
+  const authed: Env = { ...env, RESEND_REQUEST_TOKEN: token };
+  const [saved, access, oldId] = await Promise.all([getSetting(env, "resend_api_key"), getSetting(env, "resend_key_access"), getSetting(env, "resend_key_id")]);
+  const own = Boolean(saved) && access !== "sending"; // 用户自己填的密钥：可能还供其他域名使用，不替换
+  if (own) {
+    // 自己填的密钥必须属于刚授权的这个 Resend 账户，否则域名验证在一个账户、发信用另一个账户，永远发不出去
+    const [mine, theirs] = await Promise.all([resendDomains(env).catch(() => null), resendDomains(authed)]);
+    const ids = new Set(mine?.map((d) => d.id));
+    if (mine && theirs.length && !theirs.some((d) => ids.has(d.id))) {
+      return { ok: false, status: "none", steps: [{ step: "开通 Resend 发件", ok: false, detail: "这个邮箱已经保存了另一个 Resend 账户的密钥。请授权同一个账户，或先在网页版「设置 → 发件服务」里删除原来的密钥" }] };
+    }
+  } else {
+    const key = await resendApi<{ id: string; token: string }>(authed, "POST", "/api-keys", { name: "Mailcabin", permission: "sending_access" });
+    await setSetting(env, "resend_api_key", await encrypt(env, key.token));
+    await setSetting(env, "resend_key_access", "sending");
+    await setSetting(env, "resend_key_id", key.id);
+    if (oldId) await resendApi(authed, "DELETE", `/api-keys/${oldId}`).catch(() => {}); // 上次授权留下的旧密钥
+  }
+  const steps = await setupSending(authed, cf, domain, row.zone_id, "resend");
+  const after = await env.DB.prepare("SELECT send_provider, send_status FROM domains WHERE name = ?").bind(domain).first<{ send_provider: Provider; send_status: string }>();
+  return { ok: after?.send_provider === "resend" && steps.every((s) => s.ok), status: after?.send_status ?? "none", steps };
+}
+
 // ---------- 释放 Resend 名额 ----------
 // Resend 没有"停用"状态，只能删除域名。顺带删掉本应用写入的 Resend DNS 记录，
 // 主发件是 Resend 时：有可用的备用服务就把它提为主服务，否则这个域名改为"未开通"。
@@ -533,6 +561,8 @@ export async function resendUsage(env: Env) {
 
 // 定时任务：Resend 域名验证是异步的，自动刷新还在验证中的域名
 export async function refreshPendingSending(env: Env): Promise<void> {
+  // 只能发信的密钥查不了域名状态：由手机应用带着授权来刷新，或者第一次发信成功时改为可用（见 performSend）
+  if ((await getSetting(env, "resend_key_access")) === "sending") return;
   const { results } = await env.DB.prepare(
     "SELECT name FROM domains WHERE (send_provider = 'resend' AND send_status = 'pending') OR (fallback_provider = 'resend' AND fallback_status = 'pending') LIMIT 10",
   ).all<{ name: string }>();

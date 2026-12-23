@@ -1,0 +1,15 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Mailcabin 推送中转（由应用开发者部署一份，所有用户共用）。部署步骤见 relay/README.md
+  "name": "mailcabin-push",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "APNS_TOPIC": "com.cleantempmail.mailcabin"
+  },
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "4201", "simple": { "limit": 60, "period": 60 } }],
+  // 不开请求日志：推送标识加密后在网址里，不留访问记录
+  "observability": { "enabled": false }
+}

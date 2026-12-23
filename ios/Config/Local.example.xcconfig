@@ -1,0 +1,4 @@
+// 复制为 Local.xcconfig 后填写
+DEVELOPMENT_TEAM =
+CLOUDFLARE_CLIENT_ID =
+PUSH_RELAY_URL =

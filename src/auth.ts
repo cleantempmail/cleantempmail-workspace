@@ -30,6 +30,7 @@ export const SCOPES = [
 export const OPTIONAL_SCOPES = ["analytics.read"];
 
 const SESSION_TTL = 30 * 24 * 3600;
+const APP_SESSION_TTL = 365 * 24 * 3600; // 手机应用：会话存在钥匙串里，登录一次长期有效
 const MEMBER_LINK_TTL = 15 * 60;
 
 interface Tokens {
@@ -52,7 +53,13 @@ const devLogin = (c: Context<AppEnv>) => c.env.DEV_LOGIN === "1" && isLocal(c);
 const cookieName = (c: Context<AppEnv>) => (isLocal(c) ? "sid" : "__Host-sid");
 // 线上只认 __Host-sid：普通的 sid 能被兄弟子域名用 Domain= 种进来，让你登录到对方的会话（登录 CSRF）。
 // 只有本地开发（我们自己设的就是 sid）才接受普通名字
-const readSid = (c: Context<AppEnv>) => getCookie(c, "__Host-sid") ?? (isLocal(c) ? getCookie(c, "sid") : undefined) ?? null;
+// 手机应用没有 Cookie，用 Authorization: Bearer <会话>（网页发不出这个请求头：跨站带它会先触发预检，而我们不允许跨站）
+const readSid = (c: Context<AppEnv>) =>
+  c.req.header("authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1] ?? getCookie(c, "__Host-sid") ?? (isLocal(c) ? getCookie(c, "sid") : undefined) ?? null;
+
+// 手机应用把 Cloudflare 授权留在手机的钥匙串里，需要时随请求带上短期 access token：只在这次请求里使用，不保存。
+// 请求头名字里有 "token"，Workers 日志会自动打码
+const requestCfToken = (c: Context<AppEnv>) => c.req.header("x-cloudflare-token")?.trim() || null;
 
 function redirectUri(c: Context<AppEnv>) {
   return new URL("/auth/callback", c.req.url).toString();
@@ -81,11 +88,16 @@ async function tokenRequest(env: Env, params: Record<string, string>): Promise<T
   };
 }
 
-async function createSession(c: Context<AppEnv>, userId: string, email: string | null, tokens: Tokens | null) {
+async function insertSession(env: Env, userId: string, email: string | null, tokens: Tokens | null, ttl: number): Promise<string> {
   const sid = randomId(32);
-  await c.env.DB.prepare("INSERT INTO sessions (id, user_id, email, tokens, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(await sha256hex(sid), userId, email, tokens ? await encrypt(c.env, JSON.stringify(tokens)) : null, now() + SESSION_TTL, now())
+  await env.DB.prepare("INSERT INTO sessions (id, user_id, email, tokens, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(await sha256hex(sid), userId, email, tokens ? await encrypt(env, JSON.stringify(tokens)) : null, now() + ttl, now())
     .run();
+  return sid;
+}
+
+async function createSession(c: Context<AppEnv>, userId: string, email: string | null, tokens: Tokens | null) {
+  const sid = await insertSession(c.env, userId, email, tokens, SESSION_TTL);
   setCookie(c, cookieName(c), sid, { httpOnly: true, secure: !isLocal(c), sameSite: "Lax", path: "/", maxAge: SESSION_TTL });
 }
 
@@ -188,9 +200,16 @@ auth.get("/callback", async (c) => {
   deleteCookie(c, "oauth_state", { path: "/auth" });
 
   const tokens = await tokenRequest(c.env, { grant_type: "authorization_code", code, redirect_uri: redirectUri(c) });
-  const cf = new Cf(tokens.access_token);
+  const who = await ownerByCloudflare(c, new Cf(tokens.access_token));
+  if ("error" in who) return c.text(who.error, 403);
+  await createSession(c, who.id, who.email, tokens);
+  return c.redirect("/");
+});
+
+// 用 Cloudflare 授权证明身份：还没有管理员就认领，已有管理员时必须是同一个 Cloudflare 用户
+async function ownerByCloudflare(c: Context<AppEnv>, cf: Cf): Promise<{ id: string; email: string | null; claimed: boolean } | { error: string }> {
   const user = await cf.user();
-  const taken = "这套邮箱已绑定到另一个 Cloudflare 用户。团队成员请在登录页使用「成员登录」。";
+  const taken = { error: "这套邮箱已绑定到另一个 Cloudflare 用户。团队成员请在登录页使用「成员登录」。" };
   const owner = await getSetting(c.env, "owner_user_id");
   if (!owner) {
     // 还没有管理员：和首次设置一样，授权的账户必须是部署了本应用、并且拥有当前网址的那个账户，
@@ -199,14 +218,28 @@ auth.get("/callback", async (c) => {
     const accountId = await workerAccountId(c.env, cf, { strict, cache: false, host: claimHost(c) }).catch((e: Error) => e);
     if (accountId instanceof Error) {
       const perm = accountId instanceof CfApiError && (accountId.status === 401 || accountId.status === 403);
-      return c.text(perm ? "授权缺少「账户设置：读取」「Workers 脚本：读取」权限，无法确认你拥有这套邮箱" : accountId.message, 403);
+      return { error: perm ? "授权缺少「账户设置：读取」「Workers 脚本：读取」权限，无法确认你拥有这套邮箱" : accountId.message };
     }
-    if (!(await claimOwner(c.env, user.id, { account_id: accountId }))) return c.text(taken, 403);
-  } else if (owner !== user.id) {
-    return c.text(taken, 403);
+    if (!(await claimOwner(c.env, user.id, { account_id: accountId, owner_email: user.email ?? null }))) return taken;
+    return { id: user.id, email: user.email ?? null, claimed: true };
   }
-  await createSession(c, user.id, user.email, tokens);
-  return c.redirect("/");
+  return owner === user.id ? { id: user.id, email: user.email ?? null, claimed: false } : taken;
+}
+
+// 手机应用登录：带上手机刚拿到的 Cloudflare access token，换一个本邮箱的会话。
+// 刚部署好时顺便认领；换手机时重新授权一次就能连回来。access token 不保存
+auth.post("/app/session", async (c) => {
+  const attempt = await takeAttempt(c.env, clientIp(c), { kind: "app" });
+  if (attempt !== "ok") return limited(c, attempt);
+  const token = requestCfToken(c);
+  if (!token) return c.json({ error: "缺少 Cloudflare 授权" }, 400);
+  const who = await ownerByCloudflare(c, new Cf(token)).catch((e) => {
+    if (e instanceof CfApiError && (e.status === 401 || e.status === 403)) return { error: "Cloudflare 授权无效或已过期，请重新授权" };
+    throw e;
+  });
+  if ("error" in who) return c.json({ error: who.error }, 403);
+  const session = await insertSession(c.env, who.id, who.email, null, APP_SESSION_TTL);
+  return c.json({ session, expiresAt: now() + APP_SESSION_TTL, email: who.email, claimed: who.claimed });
 });
 
 // ---------- 不依赖 OAuth 的管理员登录 ----------
@@ -516,7 +549,7 @@ export async function loadSession(c: Context<AppEnv>): Promise<Session | null> {
   }
   // 管理员必须仍是主人（防止换绑后旧会话继续有效）
   if (row.owner && row.owner !== row.user_id) return null;
-  return { id: row.id, userId: row.user_id, email: row.email, role: "admin", scope: FULL, hasCfToken: Boolean(row.tokens) || Boolean(row.api) || devLogin(c), tokens: row.tokens };
+  return { id: row.id, userId: row.user_id, email: row.email, role: "admin", scope: FULL, hasCfToken: Boolean(row.tokens) || Boolean(row.api) || Boolean(requestCfToken(c)) || devLogin(c), tokens: row.tokens };
 }
 
 export async function requireSession(c: Context<AppEnv>, next: Next) {
@@ -582,6 +615,8 @@ async function accessTokenFor(env: Env, sessionId: string): Promise<{ token: str
 export async function cfClient(c: Context<AppEnv>): Promise<Cf> {
   const s = c.get("session");
   if (s.role !== "admin") throw new ReauthError("只有管理员可以管理域名");
+  const own = requestCfToken(c);
+  if (own) return new Cf(own);
   if (devLogin(c) && c.env.DEV_CF_API_TOKEN) return new Cf(c.env.DEV_CF_API_TOKEN);
   const api = await apiTokenCf(c.env);
   if (api) return api;
