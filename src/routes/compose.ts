@@ -244,9 +244,9 @@ export async function performSend(
   owner: string,
 ): Promise<{ id: string | null; threadId: string | null; warning?: string; via?: string }> {
   const { from, to, cc, bcc } = validateSend(req, scope);
-  const domain = await env.DB.prepare("SELECT send_provider, fallback_provider, fallback_status FROM domains WHERE name = ?")
+  const domain = await env.DB.prepare("SELECT send_provider, send_status, fallback_provider, fallback_status FROM domains WHERE name = ?")
     .bind(domainOf(from))
-    .first<{ send_provider: Provider; fallback_provider: Provider | null; fallback_status: string | null }>();
+    .first<{ send_provider: Provider; send_status: string; fallback_provider: Provider | null; fallback_status: string | null }>();
   if (!domain) throw new HttpError(400, `${domainOf(from)} 不是本邮箱已配置的域名`);
   // 发件顺序：主服务 → 备用服务（已开通且不是失败状态）
   const chain: Provider[] = [];
@@ -340,6 +340,13 @@ export async function performSend(
       console.warn(`send failover ${provider} → ${next}`, e.code, e.message);
       via = e.message;
     }
+  }
+  // 能发出去就说明 Resend 已经验证通过：只能发信的密钥查不了域名状态，在这里改为可用
+  if (provider === "resend" && domain.send_provider === "resend" && domain.send_status === "pending") {
+    await env.DB.prepare("UPDATE domains SET send_status = 'active', send_detail = 'Resend 已验证' WHERE name = ? AND send_provider = 'resend' AND send_status = 'pending'")
+      .bind(domainOf(from))
+      .run()
+      .catch(() => {});
   }
   // Resend 返回的 id 不是 Message-ID：查一次实际使用的 Message-ID（失败就用自己生成的）
   if (provider === "resend" && providerMessageId && !providerMessageId.includes("@")) {

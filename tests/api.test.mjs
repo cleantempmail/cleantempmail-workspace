@@ -427,6 +427,48 @@ describe("API 令牌权限", () => {
   });
 });
 
+describe("手机应用", () => {
+  const app = (path, { token, session, ...opts } = {}) =>
+    new Client().req(path, { ...opts, headers: { ...(token ? { "X-Cloudflare-Token": token } : {}), ...(session ? { Authorization: `Bearer ${session}` } : {}), ...opts.headers } });
+
+  test("用 Cloudflare 授权换会话，之后不用 Cookie 登录；别人的授权被拒绝；授权不留在数据库里", async () => {
+    assert.equal((await app("/auth/app/session", { body: {} })).status, 400, "没带授权");
+    // 模拟的 Cloudflare 用户是 u1，这套邮箱的主人是 dev-user
+    assert.equal((await app("/auth/app/session", { body: {}, token: "someone-elses-token" })).status, 403);
+    sql("UPDATE settings SET value = 'u1' WHERE key = 'owner_user_id'");
+    try {
+      const login = await app("/auth/app/session", { body: {}, token: "phone-token-0123456789" });
+      assert.equal(login.status, 200, JSON.stringify(login.data));
+      assert.match(login.data.session, /^[0-9a-f]{64}$/);
+      assert.equal(login.data.claimed, false);
+      assert.equal(login.headers.get("set-cookie"), null, "会话只在返回内容里，不设 Cookie");
+      const { session } = login.data;
+      assert.equal((await app("/api/me", { session })).data.email, "owner@example.com");
+      assert.equal((await app("/api/threads", { session })).status, 200);
+      assert.equal((await app("/api/zones", { session, token: "phone-token-0123456789" })).status, 200, "随请求带来的授权可以管理域名");
+      assert.deepEqual(sql("SELECT COUNT(*) AS n FROM sessions WHERE user_id = 'u1' AND tokens IS NOT NULL")[0], { n: 0 });
+
+      assert.equal((await app("/api/threads", { session: "0".repeat(64) })).status, 401);
+      assert.equal((await app("/api/threads", { headers: { Authorization: "Bearer x" } })).status, 401);
+      // 带着会话的跨站写请求仍然拒绝
+      assert.equal((await app("/api/settings", { method: "PUT", body: {}, session, headers: { Origin: "https://evil.test" } })).status, 403);
+      assert.equal((await app("/auth/logout", { body: {}, session })).status, 200);
+      assert.equal((await app("/api/threads", { session })).status, 401, "退出后会话失效");
+    } finally {
+      sql("UPDATE settings SET value = 'dev-user' WHERE key = 'owner_user_id'");
+    }
+  });
+
+  test("接 Resend：没带授权时说明原因；已经填了自己的密钥时不会被替换", async () => {
+    assert.equal((await c.req("/api/domains/example.com/resend/connect", { body: {} })).status, 400);
+    const before = sql("SELECT value FROM settings WHERE key = 'resend_api_key'")[0].value;
+    await c.req("/api/domains/example.com/resend/connect", { body: {}, headers: { "X-Resend-Token": "resend-oauth-token" } });
+    assert.equal(sql("SELECT value FROM settings WHERE key = 'resend_api_key'")[0].value, before);
+    assert.equal(sql("SELECT COUNT(*) AS n FROM settings WHERE key IN ('resend_key_access', 'resend_key_id')")[0].n, 0);
+    sql("UPDATE domains SET send_provider = 'resend', send_status = 'active' WHERE name = 'example.com'");
+  });
+});
+
 describe("系统状态", () => {
   test("状态和提醒接口可用", async () => {
     const st = await c.api("/system/status");

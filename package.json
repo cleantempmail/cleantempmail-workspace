@@ -1,6 +1,6 @@
 {
   "name": "cleantempmail-workspace",
-  "version": "1.1.12",
+  "version": "1.2.0",
   "description": "Self-hosted multi-domain mailbox on Cloudflare Workers (Email Routing + Email Sending / Resend)",
   "scripts": {
     "dev": "wrangler dev",
@@ -10,7 +10,14 @@
     "db:local": "wrangler d1 migrations apply DB --local",
     "typecheck": "tsc",
     "test": "node tests/run.mjs",
-    "test:lite": "STORAGE=lite node tests/run.mjs"
+    "test:lite": "STORAGE=lite node tests/run.mjs",
+    "ios:bundle": "node ios/scripts/bundle-server.mjs",
+    "ios:project": "npm run ios:bundle && cd ios && xcodegen generate",
+    "ios:build": "ios/scripts/build.sh",
+    "ios:fake": "node ios/dev/fake-cloudflare.mjs",
+    "ios:test": "node ios/scripts/test.mjs",
+    "relay:test": "tsc -p relay && node --test relay/tests/relay.test.mjs",
+    "ios:testflight": "ios/scripts/testflight.sh"
   },
   "license": "MIT",
   "type": "module",

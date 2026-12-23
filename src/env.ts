@@ -10,6 +10,8 @@ export interface Env {
   WORKER_NAME: string;
   // 可选：用于加密 token / API Key 的密钥（Worker Secret），与 D1 数据分开存放
   APP_SECRET?: string;
+  // 不是真正的绑定：手机应用随请求带来的 Resend 授权（X-Resend-Token），只在这次请求里代替已保存的密钥
+  RESEND_REQUEST_TOKEN?: string;
   RESEND_API_BASE?: string; // 仅本地测试：把 Resend 接口指向模拟服务
   // 用 `wrangler secret put` 设置，见 README
   CF_OAUTH_CLIENT_ID?: string;

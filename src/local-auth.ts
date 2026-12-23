@@ -43,7 +43,7 @@ export function passwordProblem(password: unknown): string | null {
 //   但通行密钥登录和用 API 令牌重设密码不受影响（这两种都没法暴力破解），管理员不会被锁在外面
 // - 先计数再校验（原子自增），并发请求不能绕过上限；登录成功后清零
 const WINDOW = 15 * 60;
-const LIMITS = { ip: 10, global: 100, challenge: 30, magic: 10 };
+const LIMITS = { ip: 10, global: 100, challenge: 30, magic: 10, app: 30 };
 
 // IPv6 一个用户通常有整个 /64，按 /64 计数，否则换地址就能绕过
 export function ipKey(ip: string): string {
@@ -57,7 +57,7 @@ export function ipKey(ip: string): string {
 
 export type AttemptResult = "ok" | "ip" | "global";
 
-export async function takeAttempt(env: Env, ip: string, opts: { global?: boolean; kind?: "login" | "challenge" | "magic" } = {}): Promise<AttemptResult> {
+export async function takeAttempt(env: Env, ip: string, opts: { global?: boolean; kind?: "login" | "challenge" | "magic" | "app" } = {}): Promise<AttemptResult> {
   const kind = opts.kind ?? "login";
   const reset = now() + WINDOW;
   const upsert = `INSERT INTO auth_attempts (key, count, reset_at) VALUES (?, 1, ?)

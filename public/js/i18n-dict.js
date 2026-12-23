@@ -951,6 +951,8 @@ export const EXACT = {
   "服务器错误": "Server error",
   "只有管理员可以修改这些设置": "Only admins can change these settings",
   "Resend API Key 应以 re_ 开头": "The Resend API key should start with re_",
+  "Resend：保存的密钥只能用来发信，不能管理域名。请在 Mailcabin 应用里操作，或在「设置 → 发件服务」换成完整权限的密钥":
+    "Resend: the saved key can only send mail, not manage domains. Do this in the Mailcabin app, or replace it with a full-access key in Settings → Sending",
   "评分阈值必须是数字": "The score threshold must be a number",
   "系统发件地址无效": "Invalid system sender address",
   "跨站请求已被拒绝": "Cross-site request rejected",

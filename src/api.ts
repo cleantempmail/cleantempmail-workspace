@@ -4,7 +4,7 @@ import type { AppEnv } from "./env";
 import { serveProxiedImage } from "./privacy";
 import { account } from "./routes/account";
 import { RESEND_FREE_DOMAINS, resendKey, SendError, type Provider } from "./providers";
-import { checkHealth, fixHealth, provisionDomain, refreshSendStatus, releaseResend, removeDomain, resendUsage, setFallback, setupSending } from "./provision";
+import { checkHealth, connectResend, fixHealth, provisionDomain, refreshSendStatus, releaseResend, removeDomain, resendUsage, setFallback, setupSending } from "./provision";
 import { compose, HttpError, LIMITS } from "./routes/compose";
 import { messages } from "./routes/messages";
 import { org } from "./routes/org";
@@ -132,8 +132,16 @@ api.get("/resend/domains", requireAdmin, async (c) => {
   return c.json({ configured: true, domains: await resendUsage(c.env), freeLimit: RESEND_FREE_DOMAINS });
 });
 
+// 手机应用：用 Resend 授权（X-Resend-Token）接好发件，见 connectResend
+api.post("/domains/:name/resend/connect", requireAdmin, async (c) => {
+  const token = c.req.header("x-resend-token")?.trim();
+  if (!token) return c.json({ error: "缺少 Resend 授权" }, 400);
+  return c.json(await connectResend(c.env, await cfClient(c), c.req.param("name")!, token));
+});
+
 api.post("/domains/:name/refresh", requireAdmin, async (c) => {
-  await refreshSendStatus(c.env, c.req.param("name")!);
+  const token = c.req.header("x-resend-token")?.trim();
+  await refreshSendStatus(token ? { ...c.env, RESEND_REQUEST_TOKEN: token } : c.env, c.req.param("name")!);
   return c.json({ ok: true });
 });
 
@@ -198,10 +206,16 @@ api.put("/settings", async (c) => {
   if (adminOnly && !admin) return c.json({ error: "只有管理员可以修改这些设置" }, 403);
   if ("resendApiKey" in body) {
     const key = body.resendApiKey?.trim();
-    if (!key) await setSetting(c.env, "resend_api_key", null);
+    // 换成用户自己填的密钥（或删除）：不再是手机应用创建的那个只能发信的密钥
+    const reset = () => Promise.all([setSetting(c.env, "resend_key_access", null), setSetting(c.env, "resend_key_id", null)]);
+    if (!key) {
+      await setSetting(c.env, "resend_api_key", null);
+      await reset();
+    }
     else {
       if (!key.startsWith("re_")) return c.json({ error: "Resend API Key 应以 re_ 开头" }, 400);
       await setSetting(c.env, "resend_api_key", await encrypt(c.env, key));
+      await reset();
     }
   }
   if (body.remoteImages) await setSetting(c.env, "pref_remote_images", body.remoteImages === "always" ? "always" : "ask");

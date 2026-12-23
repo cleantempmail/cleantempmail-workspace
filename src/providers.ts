@@ -67,6 +67,7 @@ const RESEND_FAILOVER = new Set([
 const UNCERTAIN = /time(d)?\s?out|network|abort|reset|socket|connection/i;
 
 export async function resendKey(env: Env): Promise<string | null> {
+  if (env.RESEND_REQUEST_TOKEN) return env.RESEND_REQUEST_TOKEN;
   const enc = await getSetting(env, "resend_api_key");
   return enc ? decrypt(env, enc) : null;
 }
@@ -172,6 +173,9 @@ export async function resendApi<T = any>(env: Env, method: string, path: string,
     body: body ? JSON.stringify(body) : undefined,
   });
   const data: any = await res.json().catch(() => ({}));
+  if (data.name === "restricted_api_key") {
+    throw new Error("Resend：保存的密钥只能用来发信，不能管理域名。请在 Mailcabin 应用里操作，或在「设置 → 发件服务」换成完整权限的密钥");
+  }
   if (!res.ok) throw new Error(`Resend：${data.message ?? res.status}`);
   return data as T;
 }
