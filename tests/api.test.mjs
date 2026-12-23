@@ -437,6 +437,19 @@ describe("系统状态", () => {
     assert.ok(a.alerts.some((x) => x.key.startsWith("inbound:")), "收信异常会提醒");
   });
 
+  test("版本：缓存的最新版本比当前还旧时按当前版本显示；有更新的版本时提示", async () => {
+    const cache = (v) => sql(`INSERT INTO settings (key, value) VALUES ('update_check', '${JSON.stringify({ v, at: Math.floor(Date.now() / 1000) })}') ON CONFLICT (key) DO UPDATE SET value = excluded.value`);
+    cache("1.0.0");
+    let { version } = await c.api("/system/status");
+    assert.equal(version.latest, version.version);
+    assert.equal(version.updateAvailable, false);
+    cache("99.0.0");
+    ({ version } = await c.api("/system/status"));
+    assert.equal(version.latest, "99.0.0");
+    assert.equal(version.updateAvailable, true);
+    sql("DELETE FROM settings WHERE key = 'update_check'");
+  });
+
   test("用量提醒：接近免费额度时提醒；远超额度还能用说明是付费账户，之后不再每天提醒", async () => {
     const usageAlert = async (requests) => {
       const u = { date: new Date().toISOString().slice(0, 10), d1RowsRead: 0, d1RowsWritten: 0, workersRequests: requests, scriptRequests: 0, scriptErrors: {} };
