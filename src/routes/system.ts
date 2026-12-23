@@ -75,7 +75,9 @@ async function latestVersion(env: Env): Promise<string | null> {
 }
 
 async function versionInfo(env: Env) {
-  const latest = await latestVersion(env);
+  const remote = await latestVersion(env);
+  // 刚更新完时，缓存里还是更新前读到的旧版本号：不能显示成"最新"比当前还旧
+  const latest = remote && cmpVersion(remote, VERSION) < 0 ? VERSION : remote;
   return {
     version: VERSION,
     latest,
