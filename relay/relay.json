@@ -1,0 +1,6 @@
+{
+  "name": "mailcabin-push",
+  "domain": "push.cleantempmail.com",
+  "compatibilityDate": "2026-10-01",
+  "topic": "com.cleantempmail.mailcabin"
+}

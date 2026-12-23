@@ -16,6 +16,8 @@
     "ios:build": "ios/scripts/build.sh",
     "ios:fake": "node ios/dev/fake-cloudflare.mjs",
     "ios:test": "node ios/scripts/test.mjs",
+    "relay:deploy": "node scripts/deploy-relay.mjs",
+    "relay:key": "node scripts/deploy-relay.mjs --key",
     "relay:test": "tsc -p relay && node --test relay/tests/relay.test.mjs",
     "ios:testflight": "ios/scripts/testflight.sh"
   },

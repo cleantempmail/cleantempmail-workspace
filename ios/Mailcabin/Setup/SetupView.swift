@@ -46,7 +46,7 @@ struct PrimaryButton: View {
                 .padding(.vertical, 6)
                 .overlay { if busy { ProgressView() } } // 放在上层，转圈时按钮高度不变
         }
-        .buttonStyle(.borderedProminent)
+        .prominentButton()
         .controlSize(.large)
         .disabled(busy)
     }
@@ -74,9 +74,9 @@ private struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 32) {
+                VStack(alignment: .leading, spacing: 44) {
                     WelcomeHeader()
-                    VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 26) {
                         FeatureRow(icon: "at", title: "任意名字都能收信", detail: "你的域名下，@ 前面随便起")
                         FeatureRow(icon: "hand.tap", title: "授权一下就开通", detail: "不用懂技术，应用替你全部配好")
                         FeatureRow(icon: "lock", title: "邮件只在你自己那里", detail: "邮箱建在你的 Cloudflare 账户里，我们看不到")
@@ -161,19 +161,20 @@ private struct ConnectExistingView: View {
     }
 }
 
+/// 和系统应用第一次打开时的欢迎页一样：图标、大标题，下面三条介绍
 private struct WelcomeHeader: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "envelope.front.fill")
-                .font(.system(size: 34))
-                .foregroundStyle(.white)
-                .frame(width: 72, height: 72)
-                .background(.tint, in: .rect(cornerRadius: 18))
-                .accessibilityHidden(true)
-            Text(verbatim: "Mailcabin").font(.largeTitle.bold())
-            Text("用你自己的域名收发邮件").font(.title3).foregroundStyle(.secondary)
+        VStack(spacing: 18) {
+            Image("Logo").resizable().frame(width: 92, height: 92).accessibilityHidden(true)
+                .shadow(color: .black.opacity(0.08), radius: 12, y: 5)
+            VStack(spacing: 8) {
+                Text("欢迎使用 Mailcabin").font(.largeTitle.bold())
+                Text("用你自己的域名收发邮件").font(.title3).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
         }
-        .padding(.top, 36)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 56)
     }
 }
 
@@ -183,11 +184,11 @@ private struct FeatureRow: View {
     let detail: LocalizedStringKey
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
+        HStack(alignment: .center, spacing: 16) {
             Image(systemName: icon)
-                .font(.title2)
+                .font(.system(size: 28, weight: .regular))
                 .foregroundStyle(.tint)
-                .frame(width: 34)
+                .frame(width: 44)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)

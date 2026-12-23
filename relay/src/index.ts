@@ -13,12 +13,12 @@ export interface Env {
   APNS_TEAM_ID: string;
   APNS_TOPIC: string; // 应用的 Bundle ID
   SEAL_KEY: string; // 加密推送标识用的随机密钥（Secret）。换掉它，所有手机要重新登记
-  CACHE?: KVNamespace; // 各处共用同一个推送签名：苹果要求 20 分钟内不要换来换去
+  CACHE?: KVNamespace; // 各处共用同一个推送签名：苹果要求 20 分钟内不要换来换去，否则返回 429（TooManyProviderTokenUpdates）
   LIMIT?: RateLimit;
   APNS_HOST?: string; // 仅测试
 }
 
-const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+const json = (data: unknown, status = 200, reason?: string) => Response.json(data, { status, headers: { "Cache-Control": "no-store", ...(reason ? { "X-Relay-Reason": reason } : {}) } });
 const b64url = (buf: ArrayBuffer | Uint8Array) => {
   let s = "";
   for (const b of buf instanceof Uint8Array ? buf : new Uint8Array(buf)) s += String.fromCharCode(b);
@@ -34,14 +34,19 @@ interface Device {
 
 // ---------- 推送标识 ⇄ 网址 ----------
 
-async function sealKey(env: Env): Promise<CryptoKey> {
+async function derive(env: Env, purpose: string): Promise<ArrayBuffer> {
   if (!env.SEAL_KEY || env.SEAL_KEY.length < 32) throw new Error("SEAL_KEY 没有设置，或少于 32 个字符");
-  return crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", text.encode(`mailcabin-relay:${env.SEAL_KEY}`)), "AES-GCM", false, ["encrypt", "decrypt"]);
+  return crypto.subtle.digest("SHA-256", text.encode(`${purpose}:${env.SEAL_KEY}`));
 }
+const sealKey = async (env: Env) => crypto.subtle.importKey("raw", await derive(env, "mailcabin-relay"), "AES-GCM", false, ["encrypt", "decrypt"]);
 
+// 同一台手机每次得到同一个网址：重新登录、重装后再登记，邮箱服务里也只有一条，一封信不会响两次。
+// 随机数由内容算出（同样的内容才会有同样的随机数），不会出现两份不同内容共用随机数的问题
 async function seal(env: Env, d: Device): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealKey(env), text.encode(`${d.env === "production" ? "p" : "s"}${d.token}`)));
+  const plain = text.encode(`${d.env === "production" ? "p" : "s"}${d.token}`);
+  const mac = await crypto.subtle.importKey("raw", await derive(env, "mailcabin-relay-iv"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const iv = new Uint8Array(await crypto.subtle.sign("HMAC", mac, plain)).slice(0, 12);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealKey(env), plain));
   const out = new Uint8Array(12 + ct.length);
   out.set(iv);
   out.set(ct, 12);
@@ -67,7 +72,8 @@ let cached: { jwt: string; at: number } | null = null;
 async function apnsJwt(env: Env): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   if (cached && now - cached.at < JWT_TTL) return cached.jwt;
-  const shared = await env.CACHE?.get<{ jwt: string; at: number }>("apns-jwt", "json");
+  const slot = `apns-jwt:${env.APNS_KEY_ID}`; // 换了密钥就不再用旧签名
+  const shared = await env.CACHE?.get<{ jwt: string; at: number }>(slot, "json");
   if (shared && now - shared.at < JWT_TTL) return (cached = shared).jwt;
   const pem = env.APNS_KEY.replace(/-----[^-]+-----|\\n|\s/g, "");
   const key = await crypto.subtle.importKey("pkcs8", unb64(pem), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
@@ -75,7 +81,7 @@ async function apnsJwt(env: Env): Promise<string> {
   const unsigned = `${part({ alg: "ES256", kid: env.APNS_KEY_ID })}.${part({ iss: env.APNS_TEAM_ID, iat: now })}`;
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, text.encode(unsigned));
   cached = { jwt: `${unsigned}.${b64url(sig)}`, at: now };
-  await env.CACHE?.put("apns-jwt", JSON.stringify(cached), { expirationTtl: JWT_TTL + 600 });
+  await env.CACHE?.put(slot, JSON.stringify(cached), { expirationTtl: JWT_TTL + 600 });
   return cached.jwt;
 }
 
@@ -92,7 +98,6 @@ async function push(env: Env, d: Device): Promise<Response> {
       "apns-push-type": "alert",
       "apns-priority": "10",
       "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
-      "apns-collapse-id": "new-mail", // 离线期间攒下的只保留一条；具体有几封由手机自己取
     },
     // 文字由手机按系统语言显示；mutable-content 让手机有机会先取到发件人和主题再显示
     body: JSON.stringify({ aps: { alert: { title: "Mailcabin", "loc-key": "NEW_MAIL" }, sound: "default", "mutable-content": 1 } }),
@@ -100,10 +105,14 @@ async function push(env: Env, d: Device): Promise<Response> {
   });
   if (res.ok) return new Response(null, { status: 201 });
   const reason = ((await res.json().catch(() => ({}))) as { reason?: string }).reason ?? "";
-  if (res.status === 410 || GONE.has(reason)) return json({ error: "gone" }, 410);
-  if (reason === "ExpiredProviderToken" || reason === "InvalidProviderToken") cached = null;
+  if (res.status === 410 || GONE.has(reason)) return json({ error: "gone" }, 410, reason || "410");
+  // 只有签名过期才重签。密钥无效时重签也没用，反而会因为换得太频繁被苹果限制
+  if (reason === "ExpiredProviderToken") {
+    cached = null;
+    await env.CACHE?.delete(`apns-jwt:${env.APNS_KEY_ID}`);
+  }
   console.error("apns", res.status, reason); // 只有状态和原因，没有标识
-  return json({ error: "push service unavailable" }, res.status === 429 ? 429 : 502);
+  return json({ error: "push service unavailable" }, res.status === 429 ? 429 : 502, reason || `HTTP ${res.status}`); // 部署脚本用这个原因判断密钥对不对
 }
 
 async function limited(env: Env, key: string): Promise<boolean> {

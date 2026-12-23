@@ -4,21 +4,22 @@
 
 ## 部署
 
-需要苹果开发者账号里的推送密钥（Certificates, Identifiers & Profiles → Keys → 勾选 Apple Push Notifications service）。
+名字、网址和应用标识写在 `relay.json`。必须用自己域名下的网址：同一个 Cloudflare 账户里的 Worker 互相访问 workers.dev 会被拦下（错误 1042），自定义域名没有这个限制。
 
 ```bash
-cd relay
-npx wrangler deploy
-npx wrangler secret put APNS_KEY       # 粘贴 .p8 文件的全部内容
-npx wrangler secret put APNS_KEY_ID
-npx wrangler secret put APNS_TEAM_ID
-openssl rand -hex 32 | npx wrangler secret put SEAL_KEY
+npx cf auth login        # 第一次使用
+npm run relay:deploy     # 部署，自动建好 KV 和加密密钥
 ```
 
-- `SEAL_KEY` 换掉后，所有手机都要重新打开一次应用才能收到通知，所以设好就不要改。
-- 建议再绑定一个 KV（名字 `CACHE`），让各处共用同一个推送签名。
-- 部署后把地址填进 `ios/Config/Local.xcconfig` 的 `PUSH_RELAY_URL`。
+再到苹果开发者后台建推送密钥（Certificates, Identifiers & Profiles → Keys → 勾选 Apple Push Notifications service → Configure：环境选 Production，限制选 Topic Specific，只勾这个应用）。下载的 `.p8` 文件放进 `relay/secrets/`（不提交到 git），然后：
 
-> 还没有在线上验证过：苹果推送服务器只接受 HTTP/2，本地的 Workers 运行时只会用 HTTP/1.1，所以本地连不上真实的苹果服务器。部署后要先用一台真机确认。
+```bash
+npm run relay:key        # 把密钥交给中转，并向苹果试推一次
+```
+
+- 密钥只能下载一次，请另存一份。限定单个应用的密钥只能选一个环境：TestFlight 和 App Store 都是 Production；从 Xcode 直接装到真机的调试版收不到通知。
+- `SEAL_KEY` 换掉后，所有手机都要重新打开一次应用才能收到通知，所以不要改。
+- KV 里只存一个值：发给苹果的签名。各地的实例要共用它，否则换得太频繁会被苹果限制。
+- 部署后把地址填进 `ios/Config/Local.xcconfig` 的 `PUSH_RELAY_URL`。
 
 测试：在仓库根目录运行 `npm run relay:test`（用假的苹果服务器）。

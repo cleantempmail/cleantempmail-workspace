@@ -1,0 +1,239 @@
+import Foundation
+import MailcabinCore
+import Observation
+import UserNotifications
+
+/// 登录后的邮箱：侧栏计数、标签、域名、身份，以及对会话的各种操作
+@MainActor @Observable
+final class MailModel {
+    private(set) var stats = MailStats.empty
+    private(set) var labels: [MailLabel] = []
+    private(set) var domains: [MailDomain] = []
+    private(set) var identities: [MailIdentity] = []
+    private(set) var list: ThreadListModel
+    /// 草稿、定时发送有变化时加一，相应的列表据此刷新
+    private(set) var draftsVersion = 0
+
+    let app: AppModel
+    let toasts: ToastCenter
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var lastPoll: (unread: Int, latest: Double)?
+
+    init(app: AppModel, toasts: ToastCenter) {
+        self.app = app
+        self.toasts = toasts
+        list = ThreadListModel(folder: .inbox, app: app)
+    }
+
+    func open(_ folder: MailFolder) {
+        guard list.folder != folder else { return }
+        list = ThreadListModel(folder: folder, app: app)
+    }
+
+    // MARK: 加载
+
+    private struct Sidebar: Codable, Sendable { var stats: MailStats; var labels: [MailLabel]; var identities: [MailIdentity] }
+
+    func start() async {
+        if let saved: Sidebar = await app.cache.load(.sidebar, "sidebar") {
+            stats = saved.stats
+            labels = saved.labels
+            identities = saved.identities
+        }
+        async let counts: Void = refreshStats()
+        async let rest: Void = refreshDirectory()
+        _ = await (counts, rest)
+        await app.cache.save(Sidebar(stats: stats, labels: labels, identities: identities), .sidebar, "sidebar")
+    }
+
+    func refreshStats() async {
+        guard let fresh = try? await app.call({ try await $0.stats() }) else { return }
+        if fresh != stats { stats = fresh }
+        guard app.pushEndpoint != nil else { return }
+        // 都看过了（包括在网页上看的）：通知和角标一起清掉
+        if fresh.unread == 0 { MailNotifications.clearAll() } else { try? await UNUserNotificationCenter.current().setBadgeCount(fresh.unread) }
+    }
+
+    /// 标签、域名、身份：很少变
+    func refreshDirectory() async {
+        async let labels = try? app.call { try await $0.labels() }
+        async let domains = try? app.call { try await $0.domains() }
+        async let identities = try? app.call { try await $0.identities() }
+        if let labels = await labels, labels != self.labels { self.labels = labels }
+        if let domains = await domains, domains != self.domains { self.domains = domains }
+        if let identities = await identities, identities != self.identities { self.identities = identities }
+    }
+
+    /// 应用开着时定时看一眼：有变化才刷新列表
+    func poll(force: Bool = false) async {
+        await app.checkDomainIsLive()
+        guard let now = try? await app.call({ try await $0.poll(since: Date()) }) else { return }
+        let changed = lastPoll.map { $0.unread != now.unread || $0.latest != now.latestInboxAt } ?? false
+        lastPoll = (now.unread, now.latestInboxAt)
+        if now.latestInboxAt > 0, app.waitingForDomain { app.waitingForDomain = false }
+        if list.folder == .inbox { app.store.lastSeen = Date() }
+        if changed || force || list.showingCache {
+            if list.folder != .drafts, list.folder != .scheduled { await list.reload() }
+            await refreshStats()
+        }
+    }
+
+    // MARK: 地址
+
+    /// 能发信的域名
+    var sendingDomains: [String] { domains.filter { $0.send_provider != "none" }.map(\.name) }
+
+    /// 用过的地址，写信时可以直接选
+    var knownAddresses: [String] {
+        let usable = Set(sendingDomains)
+        let used = stats.mailboxes.sorted { $0.total > $1.total }.map(\.mailbox) + identities.map(\.address).filter { !$0.hasPrefix("@") && $0.contains("@") }
+        var seen = Set<String>()
+        return used.filter { usable.contains($0.split(separator: "@").last.map(String.init) ?? "") && seen.insert($0).inserted }
+    }
+
+    // MARK: 整理
+
+    /// 对会话执行一个操作：界面立刻变化，后台依次提交；失败时还原并说明
+    func perform(_ action: ThreadAction, on ids: [String], until: Date? = nil, label: String? = nil, blockSender: Bool = false, quiet: Bool = false) {
+        guard !ids.isEmpty else { return }
+        let list = list
+        let set = Set(ids)
+        let wasUnread = list.threads.filter { set.contains($0.id) && $0.isUnread }.map(\.id)
+        let snapshot = list.apply(action, to: set, label: label)
+        adjustUnread(action, wasUnread: wasUnread.count, ids: ids.count)
+        if [.read, .archive, .trash, .spam, .snooze, .delete].contains(action) { MailNotifications.clear(threads: set) }
+        enqueue {
+            do {
+                try await self.app.call { try await $0.act(action, on: ids, until: until, label: label, blockSender: blockSender) }
+            } catch {
+                list.restore(snapshot)
+                self.toasts.error(error)
+                self.app.noticeLogin(error)
+            }
+            await self.refreshStats()
+        }
+        guard !quiet, let text = Self.message(action, count: ids.count, until: until) else { return }
+        if let undo = action.undo, action != .read, action != .unread, action != .star, action != .unstar {
+            toasts.show(text, button: String(localized: "撤销")) { self.undo(undo, ids: ids, wasUnread: wasUnread, list: list, snapshot: snapshot) }
+        } else {
+            toasts.show(text)
+        }
+    }
+
+    private func undo(_ action: ThreadAction, ids: [String], wasUnread: [String], list: ThreadListModel, snapshot: ThreadListModel.Snapshot) {
+        list.restore(snapshot)
+        enqueue {
+            do {
+                try await self.app.call { try await $0.act(action, on: ids) }
+                // 归档、报告垃圾、稍后提醒会顺便标为已读：撤销时恢复原来没看过的状态
+                if !wasUnread.isEmpty { try await self.app.call { try await $0.act(.unread, on: wasUnread) } }
+            } catch {
+                self.toasts.error(error)
+            }
+            await list.reload()
+            await self.refreshStats()
+        }
+    }
+
+    /// 操作按顺序提交，避免「归档」还没到服务端「撤销」就先到了
+    private func enqueue(_ work: @escaping @MainActor () async -> Void) {
+        let previous = queue
+        queue = Task {
+            await previous?.value
+            await work()
+        }
+    }
+
+    private func adjustUnread(_ action: ThreadAction, wasUnread: Int, ids: Int) {
+        switch action {
+        case .read, .archive, .spam, .snooze, .trash: stats.unread = max(0, stats.unread - wasUnread)
+        case .unread: stats.unread += ids - wasUnread
+        default: break
+        }
+    }
+
+    /// 打开会话后服务端已经标为已读，界面跟着变
+    func opened(_ id: String) {
+        MailNotifications.clear(threads: [id])
+        guard let thread = list.threads.first(where: { $0.id == id }), thread.isUnread else { return }
+        _ = list.apply(.read, to: [id])
+        stats.unread = max(0, stats.unread - thread.unread)
+        Task { await refreshStats() }
+    }
+
+    func emptyFolder() {
+        let list = list
+        let spam = list.folder == .spam
+        list.removeAll()
+        enqueue {
+            do { try await self.app.call { try await $0.empty(spam: spam) } } catch { self.toasts.error(error) }
+            await list.reload()
+            await self.refreshStats()
+        }
+    }
+
+    static func message(_ action: ThreadAction, count n: Int, until: Date?) -> String? {
+        switch action {
+        case .archive: n > 1 ? String(localized: "已归档 \(n) 个会话") : String(localized: "已归档")
+        case .unarchive: String(localized: "已移回收件箱")
+        case .trash: n > 1 ? String(localized: "已把 \(n) 个会话移到废纸篓") : String(localized: "已移到废纸篓")
+        case .restore: String(localized: "已恢复")
+        case .delete, .purge_spam: String(localized: "已永久删除")
+        case .spam: String(localized: "已移到垃圾邮件")
+        case .notspam: String(localized: "已移回收件箱，以后不再拦截这个发件人")
+        case .snooze: until.map { String(localized: "\($0.formatted(.relativeDay)) 再提醒你") }
+        case .unsnooze: String(localized: "已移回收件箱")
+        default: nil
+        }
+    }
+
+    // MARK: 标签和身份
+
+    func save(_ label: MailLabel) async {
+        do {
+            try await app.call { try await $0.save(label) }
+            await refreshDirectory()
+        } catch { toasts.error(error) }
+    }
+
+    func deleteLabel(_ id: String) async {
+        do {
+            try await app.call { try await $0.deleteLabel(id) }
+            await refreshDirectory()
+        } catch { toasts.error(error) }
+    }
+
+    func save(_ identity: MailIdentity) async throws {
+        try await app.call { try await $0.save(identity) }
+        await refreshDirectory()
+    }
+
+    func deleteIdentity(_ address: String) async {
+        do {
+            try await app.call { try await $0.deleteIdentity(address) }
+            await refreshDirectory()
+        } catch { toasts.error(error) }
+    }
+
+    func draftsChanged() {
+        draftsVersion += 1
+        Task { await refreshStats() }
+    }
+}
+
+extension FormatStyle where Self == RelativeDayStyle {
+    static var relativeDay: RelativeDayStyle { RelativeDayStyle() }
+}
+
+/// 「今天 18:00」「明天 09:00」「周一 09:00」「1月5日 09:00」
+struct RelativeDayStyle: FormatStyle {
+    func format(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let time = date.formatted(.dateTime.hour().minute())
+        if calendar.isDateInToday(date) { return String(localized: "今天 \(time)") }
+        if calendar.isDateInTomorrow(date) { return String(localized: "明天 \(time)") }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: .now), to: calendar.startOfDay(for: date)).day ?? 99
+        if (0..<7).contains(days) { return "\(date.formatted(.dateTime.weekday(.wide))) \(time)" }
+        return date.formatted(.dateTime.month().day().hour().minute())
+    }
+}

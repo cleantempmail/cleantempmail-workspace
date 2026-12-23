@@ -1,52 +1,121 @@
+import MailcabinCore
 import SwiftUI
 import UserNotifications
 
 @main
 struct MailcabinApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel()
+    @State private var toasts = ToastCenter()
+    @AppStorage("appearance") private var appearance = Appearance.system
 
     var body: some Scene {
         WindowGroup {
             RootView()
-                .environment(model)
-                .onAppear { delegate.model = model }
+                .environment(delegate.model)
+                .environment(toasts)
+                .preferredColorScheme(appearance.scheme)
+                .onAppear { TemporaryFiles.clear() }
         }
     }
 }
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(ToastCenter.self) private var toasts
+    @State private var mail: MailModel?
 
     var body: some View {
-        if let account = model.account {
-            InboxView(domain: account.domain)
+        if model.account == nil {
+            SetupView().onAppear { mail = nil }
         } else {
-            SetupView()
+            LockGate {
+                if let mail { MailView(mail: mail) } else { ProgressView().onAppear { mail = MailModel(app: model, toasts: toasts) } }
+            }
+            .alert("登录已失效", isPresented: Binding(get: { model.loginExpired }, set: { _ in })) {
+                Button("重新登录") { Task { await model.disconnect() } }
+            } message: {
+                Text("可能是改了密码，或在别处退出了登录。")
+            }
         }
     }
 }
 
+/// 应用的状态放在这里：点通知上的「归档」时系统只在后台启动应用，那时还没有界面
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    var model: AppModel?
+    private(set) lazy var model = AppModel()
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.setNotificationCategories([MailNotifications.category])
         return true
     }
 
     func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        Task { await model?.registerPush(deviceToken: deviceToken) }
+        Task { await model.registerPush(deviceToken: deviceToken) }
     }
 
     func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
-        model?.pushRegistrationFailed(error)
+        model.pushRegistrationFailed(error)
     }
 
-    /// 应用正开着时也显示通知
+    /// 应用正开着：马上刷新列表，通知照常显示。没取到内容的那种（列表已经先刷新出来了）就不再弹
     nonisolated func userNotificationCenter(
-        _: UNUserNotificationCenter, willPresent _: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
+        _: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        done([.banner, .list, .sound])
+        done(notification.request.content.userInfo["thread"] == nil ? [.badge] : [.banner, .list, .sound, .badge])
+        Task { @MainActor in self.model.pushArrived() }
+    }
+
+    /// 点了通知，或通知上的按钮
+    nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        let thread = response.notification.request.content.userInfo["thread"] as? String
+        let action = response.actionIdentifier
+        let finish = Finish(done)
+        Task { @MainActor in
+            if let thread, let quick = MailNotifications.actions[action] {
+                try? await self.model.call { try await $0.act(quick, on: [thread]) }
+                self.model.pushArrived()
+            } else if action == UNNotificationDefaultActionIdentifier {
+                self.model.pendingThread = thread
+            }
+            finish.done()
+        }
+    }
+
+    private struct Finish: @unchecked Sendable {
+        let done: () -> Void
+        init(_ done: @escaping () -> Void) { self.done = done }
+    }
+}
+
+enum MailNotifications {
+    static let actions: [String: ThreadAction] = ["read": .read, "archive": .archive, "trash": .trash]
+
+    static var category: UNNotificationCategory {
+        UNNotificationCategory(
+            identifier: "mail",
+            actions: [
+                UNNotificationAction(identifier: "read", title: String(localized: "标为已读"), icon: UNNotificationActionIcon(systemImageName: "envelope.open")),
+                UNNotificationAction(identifier: "archive", title: String(localized: "归档"), icon: UNNotificationActionIcon(systemImageName: "archivebox")),
+                UNNotificationAction(identifier: "trash", title: String(localized: "删除"), options: [.destructive, .authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "trash")),
+            ],
+            intentIdentifiers: []
+        )
+    }
+
+    /// 在应用里看过、整理过的会话：去掉它们的通知
+    static func clear(threads: Set<String>) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let ids = await center.deliveredNotifications().filter { threads.contains($0.request.content.userInfo["thread"] as? String ?? "") }.map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
+
+    static func clearAll() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0)
     }
 }

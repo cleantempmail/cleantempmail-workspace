@@ -12,9 +12,12 @@ final class AppModel {
     let config: AppConfig
     @ObservationIgnored let http: any HTTPTransport = URLSessionTransport()
     @ObservationIgnored let store = SharedStore()
+    @ObservationIgnored let cache = MailCache()
     @ObservationIgnored private let cloudflareItem = KeychainItem<OAuthTokens>(service: "mailcabin", account: "cloudflare")
 
     private(set) var account: MailboxAccount?
+    /// 会话失效（改了密码、在别处退出），要重新登录
+    private(set) var loginExpired = false
     /// 域名还没生效：收件箱顶部提示正在等
     var waitingForDomain = UserDefaults.standard.bool(forKey: "waitingForDomain") {
         didSet { UserDefaults.standard.set(waitingForDomain, forKey: "waitingForDomain") }
@@ -40,7 +43,15 @@ final class AppModel {
     func connect(_ account: MailboxAccount) {
         store.mailbox.save(account)
         store.lastSeen = Date()
+        loginExpired = false
         self.account = account
+    }
+
+    /// 要不要自动显示邮件里的图片（经用户自己的邮箱代理）
+    var remoteImages: Bool { UserDefaults.standard.object(forKey: "remoteImages") as? Bool ?? true }
+
+    func noticeLogin(_ error: any Error) {
+        if (error as? MailboxError)?.needsLogin == true { loginExpired = true }
     }
 
     /// 用网址和管理员密码连接已有的邮箱
@@ -55,9 +66,12 @@ final class AppModel {
         connect(MailboxAccount(deployment: .existing(url), domain: domain?.name, canSendToAnyone: true, session: session))
     }
 
-    func call<T: Sendable>(_ body: @Sendable (MailboxClient) async throws -> T) async throws -> T {
+    /// 请求放在独立的任务里：SwiftUI 重画或切换页面时会取消视图的任务，
+    /// 请求跟着断掉的话，页面回来后不会重新加载，就一直转圈
+    func call<T: Sendable>(_ body: @escaping @Sendable (MailboxClient) async throws -> T) async throws -> T {
         guard let account else { throw OAuthError.expired }
-        return try await account.withClient(http, body)
+        let http = http
+        return try await Task { try await account.withClient(http, body) }.value
     }
 
     /// 进收件箱时域名还没生效：继续查，生效后去掉提示
@@ -71,11 +85,16 @@ final class AppModel {
         if let endpoint = pushEndpoint { try? await call { try await $0.unsubscribePush(endpoint: endpoint) } }
         try? await call { try await $0.logout() }
         pushEndpoint = nil
+        // 没网时上面的取消登记会失败：让推送标识失效，邮箱下次推送会发现并自己删掉登记
+        UIApplication.shared.unregisterForRemoteNotifications()
+        MailNotifications.clearAll()
         store.mailbox.delete()
         let session = cloudflareSession()
         cloudflareItem.delete()
         account = nil
+        loginExpired = false
         waitingForDomain = false
+        await cache.clear()
         await session?.revoke()
     }
 
@@ -140,19 +159,46 @@ final class AppModel {
         didSet { UserDefaults.standard.set(pushEndpoint, forKey: "pushEndpoint") }
     }
     private(set) var pushError: String?
+    /// 正在打开通知（等系统授权、等登记）
+    private(set) var pushWorking = false
+    /// 收件箱顶部要不要提示打开通知；用户关掉提示后不再出现
+    private(set) var pushPromptDismissed = UserDefaults.standard.bool(forKey: "pushPromptDismissed") {
+        didSet { UserDefaults.standard.set(pushPromptDismissed, forKey: "pushPromptDismissed") }
+    }
+    var suggestsPush: Bool { config.pushRelay != nil && pushEndpoint == nil && !pushPromptDismissed }
+    func dismissPushPrompt() { pushPromptDismissed = true }
+
+    /// 点了通知：主界面看到后打开这个会话
+    var pendingThread: String?
+    /// 应用开着时来了推送，主界面看到变化后马上刷新
+    private(set) var pushCount = 0
+    func pushArrived() { pushCount += 1 }
 
     /// 用户点「打开通知」后才询问系统权限
     func enablePush() async {
         pushError = nil
+        pushWorking = true
         do {
             guard try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) else {
-                pushError = "通知被关闭了。可以在系统「设置 → 通知 → Mailcabin」里打开。"
+                pushError = String(localized: "通知被关闭了。可以在系统「设置 → 通知 → Mailcabin」里打开。")
+                pushWorking = false
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()
         } catch {
-            pushError = error.localizedDescription
+            pushRegistrationFailed(error)
         }
+    }
+
+    /// 推送标识偶尔会变（换手机、恢复备份）：每天打开应用时重新登记一次。中转对同一台手机总是给同一个网址，不会重复
+    func refreshPush() async {
+        guard pushEndpoint != nil, config.pushRelay != nil else { return }
+        guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus != .denied else {
+            pushError = String(localized: "通知在系统里被关闭了。可以在「设置 → 通知 → Mailcabin」里打开。")
+            return
+        }
+        pushError = nil
+        if Date().timeIntervalSince(UserDefaults.standard.object(forKey: "pushRegisteredAt") as? Date ?? .distantPast) > 86400 { UIApplication.shared.registerForRemoteNotifications() }
     }
 
     func disablePush() async {
@@ -160,13 +206,16 @@ final class AppModel {
         do {
             try await call { try await $0.unsubscribePush(endpoint: endpoint) }
             pushEndpoint = nil
+            pushPromptDismissed = true // 自己关掉的，不再提示打开
         } catch {
-            pushError = error.localizedDescription
+            pushError = SetupModel.explain(error)
         }
     }
 
     /// 系统给出推送标识：换成中转网址，登记到用户自己的邮箱
     func registerPush(deviceToken: Data) async {
+        defer { pushWorking = false }
+        guard account != nil else { return }
         guard let base = config.pushRelay else {
             pushError = "这个版本还没有配置推送服务。"
             return
@@ -179,13 +228,17 @@ final class AppModel {
         do {
             let endpoint = try await PushRelay(base: base, http: http).endpoint(for: deviceToken, environment: environment)
             try await call { try await $0.subscribePush(endpoint: endpoint) }
-            // 中转每次给的网址都不同：删掉上一次登记的，否则一封信会响两次
+            // 推送标识变了：删掉旧的登记
             if let old = pushEndpoint, old != endpoint { try? await call { try await $0.unsubscribePush(endpoint: old) } }
             pushEndpoint = endpoint
+            UserDefaults.standard.set(Date(), forKey: "pushRegisteredAt")
         } catch {
-            pushError = error.localizedDescription
+            pushError = SetupModel.explain(error)
         }
     }
 
-    func pushRegistrationFailed(_ error: any Error) { pushError = error.localizedDescription }
+    func pushRegistrationFailed(_ error: any Error) {
+        pushWorking = false
+        pushError = error.localizedDescription
+    }
 }
