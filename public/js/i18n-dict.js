@@ -204,6 +204,7 @@ export const EXACT = {
   "暂无可访问的域名": "No domains available to you",
   "还没有收到邮件": "No mail received yet",
   "收到新邮件": "New mail",
+  "这个会话有新邮件，点击查看": "New mail in this conversation. Click to view",
   "查看": "View",
   "加载失败": "Couldn't load",
   "重试": "Retry",

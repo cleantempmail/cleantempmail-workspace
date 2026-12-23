@@ -199,7 +199,10 @@ system.get("/system/alerts", async (c) => {
   if (storage.mismatch) alerts.push({ key: "storage", level: "error", text: "存储方式和之前不一致，已有邮件的正文可能无法读取" });
   if (!("error" in usage)) {
     const pct = Math.max(usage.d1RowsRead / FREE_LIMITS.d1RowsRead, usage.d1RowsWritten / FREE_LIMITS.d1RowsWritten, usage.workersRequests / FREE_LIMITS.workersRequests);
-    if (pct >= 0.8) alerts.push({ key: `usage:${usage.date}`, level: "warn", text: `今天的 Cloudflare 用量已达到免费额度的 ${Math.round(pct * 100)}%` });
+    // 免费套餐超出额度后请求会直接被拒绝：用量远超免费额度还能正常响应，说明是付费账户，之后 30 天不再每天提醒
+    const paidSeen = Number((await getSetting(c.env, "over_free_at")) ?? 0);
+    if (pct >= 1.5 && now() - paidSeen > 86400) await setSetting(c.env, "over_free_at", String(now()));
+    if (pct >= 0.8 && pct < 1.5 && now() - paidSeen > 30 * 86400) alerts.push({ key: `usage:${usage.date}`, level: "warn", text: `今天的 Cloudflare 用量已达到免费额度的 ${Math.round(pct * 100)}%` });
     const cpu = usage.scriptErrors.exceededResources ?? 0;
     if (cpu) alerts.push({ key: `cpu:${usage.date}:${cpu}`, level: "warn", text: `今天有 ${cpu} 次请求超出了 CPU / 内存限制` });
   }

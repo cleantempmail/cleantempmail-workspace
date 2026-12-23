@@ -86,7 +86,8 @@ export async function notifyNewMail(env: Env, mailbox: string, origin: string | 
       try {
         const res = await fetch(s.endpoint, {
           method: "POST",
-          headers: { TTL: "86400", Urgency: "high", Authorization: await authFor(s.endpoint), "Content-Length": "0" },
+          // Topic：设备离线期间攒下的推送只保留最后一条，重新联网时不会连着响很多次（通知内容由 Service Worker 现取）
+          headers: { TTL: "86400", Urgency: "high", Topic: "new-mail", Authorization: await authFor(s.endpoint), "Content-Length": "0" },
           signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
         });
         if (res.status === 404 || res.status === 410) await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(s.endpoint).run();

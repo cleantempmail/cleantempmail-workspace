@@ -122,6 +122,68 @@ describe("计数（触发器维护）", () => {
   });
 });
 
+describe("新邮件提示的依据", () => {
+  const recent = (since = 0) => c.api(`/poll?recent=1&since=${since}`).then((r) => r.recent.map((m) => m.subject));
+
+  test("删掉最近那封邮件后，页面和轮询得到的最新时间仍然一致（每天校准之后也是）", async () => {
+    const box = "latest@example.com";
+    await sleep(1100);
+    await deliver(mail({ to: box, subject: "最近的一封" }), box);
+    const t = await findThread("最近的一封");
+    await c.api("/threads/action", { body: { threadIds: [t.thread_id], action: "trash" } });
+    const same = async () => assert.equal((await stats()).latestInboxAt, (await c.api("/poll")).latestInboxAt);
+    await same();
+    assert.ok(!(await stats()).mailboxes.some((m) => m.mailbox === box), "已经没有邮件的地址不显示在侧栏");
+    await cron("17 3 * * *");
+    await sleep(1500);
+    await same();
+  });
+
+  test("只算还没看过的：已读、归档、删除、垃圾、关掉通知的地址都不算", async () => {
+    const box = "recent@example.com";
+    const subjects = ["提示-未读", "提示-已读", "提示-归档", "提示-删除", "提示-垃圾"];
+    for (const subject of subjects) await deliver(mail({ to: box, subject, from: `${Math.random().toString(36).slice(2)}@s.test` }), box);
+    const act = async (subject, action) => c.api("/threads/action", { body: { threadIds: [(await findThread(subject, `view=box&arg=${box}`)).thread_id], action } });
+    await act("提示-已读", "read");
+    await act("提示-归档", "archive");
+    await act("提示-删除", "trash");
+    await act("提示-垃圾", "spam");
+    assert.deepEqual((await recent()).filter((x) => x.startsWith("提示-")), ["提示-未读"]);
+    sql(`UPDATE addresses SET muted = 1 WHERE address = '${box}'`);
+    assert.deepEqual((await recent()).filter((x) => x.startsWith("提示-")), []);
+  });
+
+  test("打开会话后立刻取列表，不会又变回未读", async () => {
+    await deliver(mail({ to: HR, subject: "打开后取列表" }), HR);
+    const t = await findThread("打开后取列表");
+    assert.equal(t.unread, 1);
+    await c.api(`/threads/${encodeURIComponent(t.thread_id)}`);
+    assert.equal((await findThread("打开后取列表")).unread, 0);
+  });
+
+  test("标为已读可以只到某个时间：之后到的邮件仍是未读", async () => {
+    const first = mail({ to: HR, subject: "分段已读" });
+    await deliver(first, HR);
+    const t = await findThread("分段已读");
+    await sleep(1100);
+    await deliver(mail({ to: HR, subject: "Re: 分段已读", inReplyTo: first.messageId }), HR);
+    await c.api("/threads/action", { body: { threadIds: [t.thread_id], action: "read", until: t.created_at } });
+    assert.equal((await findThread("分段已读")).unread, 1);
+  });
+
+  test("没看过就设了稍后提醒：未读数不再包含它，到时间后重新变成未读", async () => {
+    await deliver(mail({ to: HR, subject: "提醒与未读数" }), HR);
+    const t = await findThread("提醒与未读数");
+    const before = (await stats()).unread;
+    await c.api("/threads/action", { body: { threadIds: [t.thread_id], action: "snooze", until: Math.floor(Date.now() / 1000) + 86400 } });
+    assert.equal((await stats()).unread, before - 1);
+    sql(`UPDATE threads SET snooze_until = 1 WHERE thread_id = '${t.thread_id}'`);
+    await cron();
+    assert.equal((await findThread("提醒与未读数")).unread, 1);
+    assert.equal((await stats()).unread, before);
+  });
+});
+
 describe("整理操作", () => {
   test("稍后提醒的会话收到新回复后回到收件箱", async () => {
     const first = mail({ to: HR, subject: "提醒测试" });
@@ -373,6 +435,19 @@ describe("系统状态", () => {
     assert.ok(st.usage.error, "没有令牌时给出说明而不是报错");
     const a = await c.api("/system/alerts");
     assert.ok(a.alerts.some((x) => x.key.startsWith("inbound:")), "收信异常会提醒");
+  });
+
+  test("用量提醒：接近免费额度时提醒；远超额度还能用说明是付费账户，之后不再每天提醒", async () => {
+    const usageAlert = async (requests) => {
+      const u = { date: new Date().toISOString().slice(0, 10), d1RowsRead: 0, d1RowsWritten: 0, workersRequests: requests, scriptRequests: 0, scriptErrors: {} };
+      sql(`INSERT INTO settings (key, value) VALUES ('usage_cache', '${JSON.stringify({ u, at: Math.floor(Date.now() / 1000) })}') ON CONFLICT (key) DO UPDATE SET value = excluded.value`);
+      return (await c.api("/system/alerts")).alerts.some((a) => a.key.startsWith("usage:"));
+    };
+    assert.equal(await usageAlert(50000), false);
+    assert.equal(await usageAlert(90000), true);
+    assert.equal(await usageAlert(850000), false);
+    assert.equal(await usageAlert(90000), false, "第二天早上用量还没超过时也不提醒");
+    sql("DELETE FROM settings WHERE key IN ('usage_cache', 'over_free_at')");
   });
 
   test("每天的任务：校准被改乱的计数", async () => {

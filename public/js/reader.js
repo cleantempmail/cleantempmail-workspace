@@ -50,15 +50,17 @@ export async function loadThread(tid) {
     if (seq !== loadSeq) return;
     store.thread = data;
     const row = store.list.threads.find((t) => t.thread_id === tid);
+    const unread = data.messages.some((m) => m.folder === "inbox" && !m.is_read);
     // 预取的数据没有标已读：这里补标（标完之前发出的列表静默刷新可能还是未读状态，作废）
-    if (early && data.messages.some((m) => m.folder === "inbox" && !m.is_read)) {
+    if (early && unread) {
       beginListChange();
-      api("/threads/action", { body: { threadIds: [tid], action: "read" } })
+      api("/threads/action", { body: { threadIds: [tid], action: "read", until: data.messages[data.messages.length - 1].created_at } })
         .then(() => emit("stats:refresh"), () => {})
         .finally(endListChange);
     }
-    if (row?.unread) {
-      row.unread = 0;
+    // 不能只看列表里有没有这一行：从系统通知点进来时，新邮件往往还没出现在列表里
+    if (unread || row?.unread) {
+      if (row) row.unread = 0;
       // 打开会话时服务端已经标了已读：之前发出的列表静默刷新作废，免得这一行又变回未读
       beginListChange();
       endListChange();
@@ -74,6 +76,33 @@ export async function loadThread(tid) {
     store.thread = { threadId: tid, error: e.message, messages: [] };
     renderReader();
   }
+}
+
+// 正在看的会话又来了新邮件（列表静默刷新后调用）：只放一条提示，点了再加载，不打断阅读位置和正在写的回复
+export function noticeNewer() {
+  const t = store.thread;
+  if (!t?.messages?.length || t.newer || store.route.view === "trash") return;
+  const row = store.list.threads.find((x) => x.thread_id === t.threadId);
+  if (!row?.unread || row.folder !== "inbox" || t.messages.some((m) => m.id === row.id)) return;
+  t.newer = true;
+  const bar = h(newerBar);
+  bindNewer(bar);
+  pane()?.querySelector(".reader-toolbar")?.after(bar);
+}
+const newerBar = `<button class="thread-newer">${icon("mail")}<span>这个会话有新邮件，点击查看</span></button>`;
+function bindNewer(bar) {
+  bar.onclick = async () => {
+    await loadThread(store.thread.threadId);
+    pane()?.querySelector(".thread-msgs .msg:last-child")?.scrollIntoView({ block: "start" });
+  };
+}
+
+// 「5 分钟前」「今天」这类时间随时间推移更新（页面可能一直开着）
+export function refreshTimes() {
+  pane()?.querySelectorAll("time[data-ts]").forEach((el) => {
+    const s = fmtRelative(Number(el.dataset.ts));
+    if (el.textContent !== s) el.textContent = s;
+  });
 }
 
 export function clearThread() {
@@ -150,7 +179,7 @@ function messageCard(m, expanded) {
       </div>
       <div class="msg-side">
         ${atts.length ? `<span class="msg-att-ind" title="${atts.length} 个附件">${icon("paperclip")}</span>` : ""}
-        <time title="${esc(fmtFull(m.created_at))}">${esc(fmtRelative(m.created_at))}</time>
+        <time data-ts="${m.created_at}" title="${esc(fmtFull(m.created_at))}">${esc(fmtRelative(m.created_at))}</time>
         <button class="icon-btn sm when-expanded star-btn ${m.starred ? "on" : ""}" data-msg-act="${m.starred ? "unstar" : "star"}" title="星标" aria-label="星标">${icon("star", m.starred ? "filled" : "")}</button>
         <button class="icon-btn sm when-expanded" data-reply="reply" title="回复" aria-label="回复">${icon("reply")}</button>
         <button class="icon-btn sm when-expanded" data-more title="更多" aria-label="更多操作">${icon("more")}</button>
@@ -336,6 +365,7 @@ export function renderReader() {
       ${!inTrash ? `<button class="icon-btn star-btn ${anyStar ? "on" : ""}" data-thread-act="${anyStar ? "unstar" : "star"}" title="星标 (s)" aria-label="星标">${icon("star", anyStar ? "filled" : "")}</button>` : ""}
       <button class="icon-btn" data-thread-more title="更多" aria-label="更多">${icon("more")}</button>
     </div>
+    ${t.newer ? newerBar : ""}
     <div class="reader-scroll">
       <div class="thread-head">
         <h1 class="thread-subject">${subject === "（无主题）" ? '<span class="i18n">（无主题）</span>' : esc(subject)}</h1>
@@ -362,6 +392,7 @@ export function renderReader() {
       }
     </div>`;
   bindReader(el, moreActs);
+  if (t.newer) bindNewer(el.querySelector(".thread-newer"));
   // 没有回复位置（例如在废纸篓里）时按换了会话处理：写过的回复转成浮动窗口
   const slot = el.querySelector(".reply-slot");
   reattachInline(slot, slot ? t.threadId : null);

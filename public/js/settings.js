@@ -3,7 +3,7 @@ import { api as rawApi } from "./api.js";
 import { createEditor } from "./editor.js";
 import { icon } from "./icons.js";
 import { createLabel } from "./list.js";
-import { disablePush, enablePush, pushSupported } from "./push-client.js";
+import { disablePush, enablePush, pushOn, pushSupported } from "./push-client.js";
 import { releaseResend } from "./resend.js";
 import { addPasskey, passkeySupported } from "./passkey.js";
 import { tokenPermsHtml, tokenTemplateUrl } from "./pages.js";
@@ -133,7 +133,7 @@ async function general(body) {
       <div class="set-row"><div><b>回复和转发的引用语言</b><span>引用原文时插入的「…写道：」和转发信息用哪种语言。「跟随原邮件」会根据原邮件的文字自动选择：回复英文邮件用英文，回复中文邮件用中文</span></div>
         ${seg("quoteLang", [["auto", "跟随原邮件"], ["zh", "中文"], ["en", "English"]], prefs.get("quoteLang", "auto"))}</div>
       <div class="set-row"><div><b>新邮件推送通知</b><span>${pushSupported() ? "即使关闭了页面，收到新邮件也会弹出系统通知（每台设备单独开启）" : "这个浏览器不支持推送通知"}</span></div>
-        ${switchHtml(`data-notify ${pushSupported() ? "" : "disabled"}`, prefs.get("notify", false))}</div>
+        ${switchHtml(`data-notify ${pushSupported() ? "" : "disabled"}`, pushOn())}</div>
       <div class="set-row"><div><b>键盘快捷键</b><span>j/k 切换、e 归档、r 回复等，按 ? 查看全部</span></div>
         ${switchHtml("data-shortcuts", prefs.get("shortcuts", true))}</div>
     </section>
