@@ -2,7 +2,7 @@
 import { api } from "./api.js";
 import { emptyArt, inboxZero } from "./art.js";
 import { openComposer } from "./compose.js";
-import { forgetPrefetched, prefetchThread } from "./reader.js";
+import { forgetPrefetched, loadThread, noticeNewer, prefetchThread } from "./reader.js";
 import { icon } from "./icons.js";
 import { emit, navigate, PAGES, store, viewTitle } from "./store.js";
 import { confirmDialog, labelMenu, menu, modal, pickDateTime, toast, toastError } from "./ui.js";
@@ -172,7 +172,10 @@ export async function loadList({ reset = true, silent = false } = {}) {
         if (L.key === key) queueMicrotask(() => loadList({ silent: true }));
       }
     }
-    if (render && L.key === key) renderList();
+    if (render && L.key === key) {
+      renderList();
+      if (silent) noticeNewer();
+    }
   }
 }
 
@@ -540,6 +543,8 @@ async function onRowClick(e) {
     syncList();
     return;
   }
+  // 点的就是正在看的会话：来了新邮件时重新加载（地址没变，不会触发路由）
+  if (tid === r.thread && L.threads.find((t) => t.thread_id === tid)?.unread) return loadThread(tid);
   navigate(r.view, r.arg, tid);
 }
 
@@ -779,12 +784,15 @@ export async function threadAction(tids, action, { silent = false, until, labelI
   forgetPrefetched(tids);
   const removed = removesFromView(action, view);
   const before = L.threads;
+  // 归档、报告垃圾、稍后提醒会顺带标为已读：撤销时把原来没看过的恢复成未读，免得漏看
+  const wasUnread = ["archive", "spam", "snooze"].includes(action) ? before.filter((t) => t.unread && tids.includes(t.thread_id)).map((t) => t.thread_id) : [];
   if (removed) L.threads = L.threads.filter((t) => !tids.includes(t.thread_id));
   else
     L.threads = L.threads.map((t) => {
       if (!tids.includes(t.thread_id)) return t;
       if (action === "read") return { ...t, unread: 0 };
       if (action === "unread") return { ...t, unread: Math.max(1, t.unread) };
+      if (action === "snooze") return { ...t, unread: 0 };
       if (action === "star") return { ...t, any_star: 1 };
       if (action === "unstar") return { ...t, any_star: 0 };
       if (action === "label") return { ...t, labels: [...new Set([...(t.labels || []), labelId])] };
@@ -808,7 +816,12 @@ export async function threadAction(tids, action, { silent = false, until, labelI
           ? {
               label: "撤销",
               onClick: async () => {
-                await postThreadAction(tids, { action: undo }).catch(toastError);
+                try {
+                  await postThreadAction(tids, { action: undo });
+                  await postThreadAction(wasUnread, { action: "unread" });
+                } catch (e) {
+                  toastError(e);
+                }
                 emit("mail:changed", { threadIds: tids });
               },
             }

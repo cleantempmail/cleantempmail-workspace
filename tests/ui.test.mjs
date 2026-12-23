@@ -1,7 +1,7 @@
 // 浏览器测试（Playwright）：列表、阅读、写信、设置里的关键交互，以及英文界面不翻译用户内容
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { BASE, deliver, mail, sql } from "./helpers.mjs";
+import { BASE, deliver, mail, sleep, sql } from "./helpers.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const HR = "hr@example.com";
@@ -229,6 +229,307 @@ describe("设置", () => {
     await page.waitForSelector(".import-progress", { hasText: "导入 2" });
     assert.equal(sql("SELECT COUNT(*) AS n FROM messages WHERE subject LIKE '从 mbox 导入%'")[0].n, 2);
     await page.context().close();
+  });
+});
+
+describe("新邮件提示", () => {
+  // 用假时钟快进轮询间隔（30 秒），不用真的等
+  async function openWithClock({ init, ctxOpts } = {}) {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", ...ctxOpts });
+    await ctx.addInitScript(() => localStorage.setItem("cfm:undoSeconds", "0"));
+    if (init) await ctx.addInitScript(init);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.clock.install();
+    await page.goto(BASE + "/auth/login");
+    await page.waitForSelector(".row:not(.skeleton)");
+    await settle(page);
+    return page;
+  }
+  // 等请求和随后的渲染完成（页面里的定时器是假的，这里用真实时间）
+  const settle = async (page) => {
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await sleep(400);
+  };
+  const poll = async (page, ms = 31000) => {
+    const res = page.waitForResponse((r) => r.url().endsWith("/api/poll"));
+    await page.clock.fastForward(ms);
+    await res;
+    await sleep(700);
+  };
+  const newMailToast = (page) => page.locator(".toast", { hasText: "收到新邮件" });
+  const post = (page, path, body) =>
+    page.evaluate(([path, body]) => fetch("/api" + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.status), [path, body]);
+  const tidOf = (subject) => sql(`SELECT thread_id FROM messages WHERE subject = '${subject}' ORDER BY created_at DESC LIMIT 1`)[0].thread_id;
+  const setHidden = (page, hidden) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+
+  test("真的来了新邮件：提示，列表里出现", async () => {
+    const page = await openWithClock();
+    await deliver(mail({ to: HR, subject: "真的新邮件" }), HR);
+    await poll(page);
+    assert.equal(await newMailToast(page).count(), 1);
+    assert.equal(await page.locator(".row", { hasText: "真的新邮件" }).count(), 1);
+    await page.context().close();
+  });
+
+  test("最近那封邮件早就看过并删掉了：打开页面后不提示收到新邮件", async () => {
+    const box = "once@example.com";
+    await sleep(1100);
+    await deliver(mail({ to: box, subject: "看完就删" }), box);
+    const page0 = await openWithClock();
+    await post(page0, "/threads/action", { threadIds: [tidOf("看完就删")], action: "read" });
+    await post(page0, "/threads/action", { threadIds: [tidOf("看完就删")], action: "trash" });
+    await page0.context().close();
+    const page = await openWithClock();
+    await poll(page);
+    assert.equal(await newMailToast(page).count(), 0);
+    await page.context().close();
+  });
+
+  test("在别的设备上已经看过的邮件不提示，列表照常更新", async () => {
+    const page = await openWithClock();
+    await sleep(1100);
+    await deliver(mail({ to: HR, subject: "手机上看过了" }), HR);
+    await post(page, "/threads/action", { threadIds: [tidOf("手机上看过了")], action: "read" });
+    await poll(page);
+    assert.equal(await page.locator(".row", { hasText: "手机上看过了" }).count(), 1, "列表更新了");
+    assert.equal(await newMailToast(page).count(), 0);
+    await page.context().close();
+  });
+
+  test("关掉通知的地址来信不提示", async () => {
+    const box = "muted@example.com";
+    await deliver(mail({ to: box, subject: "静音前" }), box);
+    sql(`UPDATE addresses SET muted = 1 WHERE address = '${box}'`);
+    const page = await openWithClock();
+    await sleep(1100);
+    await deliver(mail({ to: box, subject: "静音后" }), box);
+    await poll(page);
+    assert.equal(await page.locator(".row", { hasText: "静音后" }).count(), 1);
+    assert.equal(await newMailToast(page).count(), 0);
+    await page.context().close();
+  });
+
+  test("页面在后台时系统通知已经提醒过的邮件，切回来不再提示一遍", async () => {
+    const page = await openWithClock({
+      init: () => {
+        localStorage.setItem("cfm:notify", "true");
+        Object.defineProperty(window, "Notification", { configurable: true, value: { permission: "granted", requestPermission: async () => "granted" } });
+      },
+    });
+    await setHidden(page, true);
+    await sleep(1100);
+    await deliver(mail({ to: HR, subject: "后台时来的" }), HR);
+    await page.clock.fastForward(3600000);
+    const res = page.waitForResponse((r) => r.url().endsWith("/api/poll"));
+    await setHidden(page, false);
+    await res;
+    await sleep(700);
+    assert.equal(await page.locator(".row", { hasText: "后台时来的" }).count(), 1, "列表更新了");
+    assert.equal(await newMailToast(page).count(), 0);
+    await page.context().close();
+  });
+
+  test("页面开着过了零点：昨天的邮件不再显示在「今天」下面，阅读页的时间也更新", async () => {
+    const page = await openWithClock();
+    await page.locator(".row", { hasText: "长会话" }).first().click();
+    await page.waitForSelector(".reader-pane .thread-subject", { hasText: "长会话" });
+    const time = page.locator(".reader-pane .msg time").first();
+    const before = await time.textContent();
+    assert.ok(await page.locator(".group-head", { hasText: "今天" }).count());
+    await poll(page, 86400000);
+    assert.equal(await page.locator(".group-head", { hasText: "今天" }).count(), 0);
+    assert.ok(await page.locator(".group-head", { hasText: "昨天" }).count());
+    assert.notEqual(await time.textContent(), before);
+    await page.context().close();
+  });
+
+  test("勾选着邮件时来了新邮件：先不动列表，取消勾选后补上", async () => {
+    const page = await openWithClock();
+    await page.locator(".row").first().hover();
+    await page.locator(".row .check").first().click();
+    await sleep(1100);
+    await deliver(mail({ to: HR, subject: "勾选期间到达" }), HR);
+    await poll(page);
+    assert.equal(await page.locator(".row", { hasText: "勾选期间到达" }).count(), 0);
+    await page.locator(".row.selected .check").first().click();
+    await poll(page);
+    assert.equal(await page.locator(".row", { hasText: "勾选期间到达" }).count(), 1);
+    await page.context().close();
+  });
+
+  test("正在看的会话来了新回复：出现提示，点一下显示出来", async () => {
+    const first = mail({ to: HR, subject: "进行中的对话" });
+    await deliver(first, HR);
+    const page = await openWithClock();
+    await page.locator(".row", { hasText: "进行中的对话" }).click();
+    await page.waitForSelector(".reader-pane .thread-subject", { hasText: "进行中的对话" });
+    await sleep(1100);
+    await deliver(mail({ to: HR, subject: "Re: 进行中的对话", text: "这是刚到的回复", inReplyTo: first.messageId }), HR);
+    await poll(page);
+    assert.equal(await page.locator(".reader-pane .msg").count(), 1, "正在看的内容不会自己变");
+    await page.click(".reader-pane .thread-newer");
+    await page.waitForSelector(".reader-pane .msg:nth-child(2)");
+    assert.equal(await page.locator(".reader-pane .msg").count(), 2);
+    assert.equal(await page.locator(".reader-pane .thread-newer").count(), 0);
+    await page.context().close();
+  });
+
+  test("草稿箱开着时定时邮件已经发出：那一行自动消失", async () => {
+    const page = await openWithClock();
+    const owner = sql("SELECT user_id AS u FROM sessions ORDER BY created_at DESC LIMIT 1")[0].u;
+    const t = Math.floor(Date.now() / 1000);
+    sql(`INSERT INTO scheduled (id, owner, payload, send_at, status, created_at) VALUES ('sched-ui', '${owner}', '{"from":"${HR}","to":["x@y.test"],"subject":"马上发出的定时邮件"}', ${t + 40}, 'pending', ${t})`);
+    await page.goto(BASE + "/#/drafts");
+    await page.locator(".row", { hasText: "马上发出的定时邮件" }).waitFor();
+    sql("UPDATE scheduled SET status = 'sent' WHERE id = 'sched-ui'");
+    await poll(page, 61000);
+    assert.equal(await page.locator(".row", { hasText: "马上发出的定时邮件" }).count(), 0);
+    await page.context().close();
+  });
+
+  test("从系统通知直接点进一封新邮件：未读数马上更新，不用等下一次检查", async () => {
+    sql("UPDATE messages SET is_read = 1");
+    const page = await openWithClock();
+    await deliver(mail({ to: HR, subject: "从通知点进来" }), HR);
+    await page.evaluate(() => window.dispatchEvent(new Event("online"))); // 切回来时的检查和打开邮件几乎同时发生
+    await page.evaluate((tid) => (location.hash = `#/inbox/t/${encodeURIComponent(tid)}`), tidOf("从通知点进来"));
+    await page.waitForSelector(".reader-pane .thread-subject", { hasText: "从通知点进来" });
+    await page.clock.runFor(1000);
+    await settle(page);
+    assert.doesNotMatch(await page.title(), /^\(/, "标题里没有未读数");
+    assert.equal(await page.locator(".row.unread", { hasText: "从通知点进来" }).count(), 0);
+    await page.context().close();
+  });
+
+  test("退出登录时取消这台设备的推送，不会退出后还弹通知", async () => {
+    const page = await open();
+    await page.evaluate(() => {
+      const sub = { endpoint: "https://push.example.test/abc" };
+      navigator.serviceWorker.getRegistration = async () => ({ getNotifications: async () => [], pushManager: { getSubscription: async () => sub } });
+    });
+    await page.click("[data-user]");
+    const req = page.waitForRequest((r) => r.url().endsWith("/api/push/unsubscribe"));
+    await page.click(".menu-item:has-text('退出登录')");
+    assert.deepEqual((await req).postDataJSON(), { endpoint: "https://push.example.test/abc" });
+    await page.context().close();
+  });
+
+  test("归档一封没看过的邮件再撤销：仍然是未读", async () => {
+    await deliver(mail({ to: HR, subject: "归档后撤销" }), HR);
+    const page = await open();
+    const row = page.locator(".row", { hasText: "归档后撤销" });
+    await row.hover();
+    await row.locator('[data-act="archive"]').click();
+    await page.click(".toast button:has-text('撤销')");
+    await page.locator(".row.unread", { hasText: "归档后撤销" }).waitFor();
+    assert.equal(sql("SELECT is_read FROM messages WHERE subject = '归档后撤销'")[0].is_read, 0);
+    await page.context().close();
+  });
+});
+
+// Service Worker 的系统通知：用调试协议模拟浏览器收到推送。
+// 精简版无头浏览器（chromium_headless_shell）不支持通知，这里用完整版
+describe("系统通知", () => {
+  let full, ctx, page, cdp, regId;
+  const tidOf = (subject) => sql(`SELECT thread_id FROM messages WHERE subject = '${subject}' ORDER BY created_at DESC LIMIT 1`)[0].thread_id;
+  const act = (tid, action) =>
+    ctx.request.post(BASE + "/api/threads/action", { data: { threadIds: [tid], action }, headers: { Origin: BASE } }).then((r) => assert.equal(r.status(), 200));
+  const worker = () => ctx.serviceWorkers().find((w) => w.url().endsWith("/sw.js"));
+  const shown = () => worker().evaluate(async () => (await self.registration.getNotifications()).map((n) => ({ title: n.title, body: n.body, silent: n.silent, url: n.data?.url })));
+  // 每次推送之后弹过哪些通知（马上收起的也算）
+  const push = async () => {
+    await worker().evaluate(() => {
+      self.shownLog = [];
+      self.origShow ??= self.registration.showNotification.bind(self.registration);
+      self.registration.showNotification = (title, opts) => (self.shownLog.push({ title, body: opts.body, silent: Boolean(opts.silent) }), self.origShow(title, opts));
+    });
+    await cdp.send("ServiceWorker.deliverPushMessage", { origin: BASE, registrationId: regId, data: "" });
+    await sleep(1000);
+    return worker().evaluate(() => self.shownLog);
+  };
+
+  before(async () => {
+    sql("UPDATE messages SET is_read = 1");
+    full = await chromium.launch({ channel: "chromium" });
+    ctx = await full.newContext({ locale: "zh-CN" });
+    await ctx.grantPermissions(["notifications"], { origin: BASE });
+    page = await ctx.newPage();
+    await page.goto(BASE + "/auth/login");
+    await page.waitForSelector(".row:not(.skeleton)");
+    const started = ctx.waitForEvent("serviceworker");
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      await (await caches.open("cfm-meta")).put("/__cfm/lang", new Response("zh"));
+    });
+    await started;
+    cdp = await ctx.newCDPSession(page);
+    const got = new Promise((resolve) =>
+      cdp.on("ServiceWorker.workerRegistrationUpdated", (e) => {
+        const r = e.registrations.find((x) => x.scopeURL.startsWith(BASE) && !x.isDeleted);
+        if (r) resolve(r.registrationId);
+      }),
+    );
+    await cdp.send("ServiceWorker.enable");
+    regId = await got;
+    // 离开应用：没有可见的应用窗口时，推送才弹系统通知
+    await page.goto("about:blank");
+  });
+  after(() => full?.close());
+
+  test("新邮件：显示发件人和主题，点开就是这封", async () => {
+    await deliver(mail({ to: HR, subject: "推送的邮件" }), HR);
+    const log = await push();
+    assert.deepEqual(log, [{ title: "Alice", body: `推送的邮件\n发到 ${HR}`, silent: false }]);
+    assert.equal((await shown())[0].url, `/#/inbox/t/${encodeURIComponent(tidOf("推送的邮件"))}`);
+  });
+
+  test("推送重复或晚到，没有更新的邮件：不再响", async () => {
+    const log = await push();
+    assert.deepEqual(log.map((x) => x.silent), [true]);
+    assert.equal((await shown()).length, 1, "还没看的那条留着");
+  });
+
+  test("邮件已经在别的设备上看过，推送才送到：不说收到新邮件，旧通知一起收起", async () => {
+    await act(tidOf("推送的邮件"), "read");
+    await deliver(mail({ to: HR, subject: "推送晚到的邮件" }), HR);
+    await act(tidOf("推送晚到的邮件"), "read");
+    const log = await push();
+    assert.ok(log.every((x) => x.silent && !/收到新邮件|推送/.test(x.body)), JSON.stringify(log));
+    assert.deepEqual(await shown(), []);
+  });
+
+  test("离线几小时后才收到推送：显示没看过的那封，不是笼统的「收到新邮件」", async () => {
+    await deliver(mail({ to: HR, subject: "几小时前的邮件" }), HR);
+    sql("UPDATE messages SET created_at = created_at - 18000 WHERE subject = '几小时前的邮件'");
+    // 这台设备上次提醒是昨天
+    await worker().evaluate(async () => (await caches.open("cfm-meta")).put("/__cfm/notified", new Response(JSON.stringify({ since: Math.floor(Date.now() / 1000) - 80000, ids: [] }))));
+    const log = await push();
+    assert.equal(log[0].body, `几小时前的邮件\n发到 ${HR}`);
+  });
+
+  test("打开应用后收起通知；之后的推送不再提页面里已经列出来的旧邮件", async () => {
+    assert.equal((await shown()).length, 1);
+    await page.addInitScript(() => localStorage.setItem("cfm:notify", "true"));
+    // 测试环境连不上推送服务：订阅会失败，不影响这里要检查的内容
+    await page.goto(BASE + "/#/inbox");
+    await page.waitForSelector(".row:not(.skeleton)");
+    await sleep(800);
+    assert.deepEqual(await shown(), []);
+    await page.evaluate(() => import("/js/push-client.js").then((m) => m.markMailSeen()));
+    await page.goto("about:blank");
+    await sleep(1100);
+    await deliver(mail({ to: HR, subject: "这封马上在手机上看" }), HR);
+    await act(tidOf("这封马上在手机上看"), "read");
+    const log = await push();
+    assert.ok(log.every((x) => x.silent && !x.body.includes("几小时前的邮件")), JSON.stringify(log));
   });
 });
 

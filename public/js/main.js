@@ -5,8 +5,8 @@ import { icon } from "./icons.js";
 import { createLabel, loadList, moveSelection, renderList, snoozeMenu, syncList, threadAction } from "./list.js";
 import { BRAND, renderAddressesPage, renderDomainsPage, renderLogin, renderSetup } from "./pages.js";
 import { initI18n } from "./i18n.js";
-import { refreshPush } from "./push-client.js";
-import { clearThread, loadThread, readerMenuShortcut, renderReader, replyToCurrent, threadShortcut } from "./reader.js";
+import { clearNotifications, markMailSeen, pausePush, pushOn, refreshPush } from "./push-client.js";
+import { clearThread, loadThread, readerMenuShortcut, refreshTimes, renderReader, replyToCurrent, threadShortcut } from "./reader.js";
 import { renderSettingsPage, shortcutsModal } from "./settings.js";
 import { emit, hrefFor, isAdmin, navigate, on, PAGES, parseHash, store, VIEW_META, viewTitle } from "./store.js";
 import { menu, toast } from "./ui.js";
@@ -54,6 +54,7 @@ async function boot() {
   startPolling();
   bindShortcuts();
   refreshPush();
+  if (!document.hidden) clearNotifications();
   if (store.me.role === "admin") setTimeout(checkAlerts, 3000);
 }
 
@@ -135,6 +136,7 @@ function renderShell() {
         label: "退出登录",
         icon: "logout",
         onClick: async () => {
+          await pausePush();
           await fetch("/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" } });
           location.href = "/";
         },
@@ -490,10 +492,14 @@ on("addresses:changed", async () => {
 // 可见时 30 秒；后台时 5 分钟，开启了推送通知就暂停（有新邮件会收到通知）；出错时逐步拉长间隔
 function startPolling() {
   let last = { unread: store.stats.unread, latestInboxAt: store.stats.latestInboxAt };
+  let seen = store.stats.latestInboxAt || 0; // 提示过的（或打开页面时就有的）最新一封的到达时间
+  let stale = false; // 列表需要刷新
+  let day = new Date().toDateString();
+  let hiddenAt = 0; // 什么时候切到后台的
+  let returning = false; // 从后台切回来后还没检查过
   let timer;
   let lastTick = Date.now();
   let failures = 0;
-  const pushOn = () => prefs.get("notify", false) && window.Notification?.permission === "granted";
   const schedule = () => {
     clearTimeout(timer);
     if (document.hidden && pushOn()) return;
@@ -506,23 +512,67 @@ function startPolling() {
     try {
       const p = await api("/poll");
       failures = 0;
-      if (p.latestInboxAt !== last.latestInboxAt || p.unread !== last.unread) {
-        const isNew = last.latestInboxAt && p.latestInboxAt > last.latestInboxAt;
-        last = p;
-        await refreshStats();
-        const v = store.route.view;
-        if (["inbox", "all", "box", "domain", "label"].includes(v) && !store.list.selected.size) loadList({ silent: true });
-        if (isNew && !document.hidden) toast("收到新邮件", { action: v !== "inbox" ? { label: "查看", onClick: () => navigate("inbox") } : undefined });
+      // 离开很久再切回来：别的设备上可能归档、删除过邮件，这些不一定改变未读数，也刷新一次
+      const away = returning && hiddenAt && Date.now() - hiddenAt > 300000;
+      if (away || p.latestInboxAt !== last.latestInboxAt || p.unread !== last.unread) {
+        last = (await refreshStats()) ? p : {}; // 没取到就下次再试
+        stale = true;
+      }
+      const v = store.route.view;
+      const L = store.list;
+      if (v === "drafts") {
+        // 到点的定时邮件已经发出（或发送失败）：更新草稿箱里的那一行
+        if (L.threads.some((t) => t.scheduledId && t.status !== "failed" && t.send_at * 1000 < Date.now())) loadList({ silent: true });
+      } else if (stale && !PAGES.includes(v) && !L.selected.size) {
+        // 正在勾选邮件时先不动列表，取消勾选后的下一次检查再补上
+        stale = false;
+        loadList({ silent: true });
+      }
+      // 页面开着过了零点：「今天」「昨天」的分组和时间要重新算
+      const today = new Date().toDateString();
+      if (today !== day) {
+        day = today;
+        if (!PAGES.includes(v)) renderList();
+      }
+      refreshTimes();
+      if (!document.hidden) {
+        // 切回来时，在后台期间到的邮件已经由系统通知提醒过，不再提示一遍
+        const back = returning;
+        returning = false;
+        if (p.latestInboxAt > seen) await announce(p.latestInboxAt, back && pushOn());
+        else if (back) markMailSeen();
       }
     } catch {
       failures = Math.min(failures + 1, 4);
     }
     schedule();
   };
+  // 有更新的邮件到过：先确认还有没看过的再提示。已经在别的设备或这个页面上看过、删掉的，和关掉通知的地址，都不提示
+  const announce = async (latest, notified) => {
+    const since = seen;
+    seen = latest;
+    if (!notified) {
+      try {
+        const { recent } = await api(`/poll?recent=1&since=${since}`);
+        const v = store.route.view;
+        if (recent.length) toast("收到新邮件", { action: v !== "inbox" ? { label: "查看", onClick: () => navigate("inbox") } : undefined });
+      } catch (e) {
+        seen = since;
+        throw e;
+      }
+    }
+    markMailSeen();
+  };
   schedule();
   // 切回页面时立即检查一次（距上次至少 10 秒）
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && Date.now() - lastTick > 10000) tick();
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      return schedule();
+    }
+    returning = true;
+    clearNotifications();
+    if (Date.now() - lastTick > 10000) tick();
     else schedule();
   });
   window.addEventListener("online", () => tick());

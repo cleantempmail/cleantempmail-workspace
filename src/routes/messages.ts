@@ -222,9 +222,14 @@ messages.get("/threads/:tid", async (c) => {
   const results = desc.reverse();
   // 标为已读和读取正文同时进行（少等一次数据库往返）；peek=1 是悬停预取，不标已读
   const unreadIds = results.filter((m) => m.folder === "inbox" && !m.is_read).map((m) => m.id);
+  // 会话汇总里的未读数一起减掉：完整的汇总在返回之后才刷新，这之间取列表会看到刚打开的邮件又变回未读
+  const nUnread = results.filter((m) => m.folder === "inbox" && !m.is_read && !m.spam && !m.deleted_at).length;
   const markRead =
     unreadIds.length && c.req.query("peek") !== "1"
-      ? c.env.DB.prepare(`UPDATE messages SET is_read = 1 WHERE id IN (${placeholders(unreadIds.length)})`).bind(...unreadIds).run()
+      ? c.env.DB.batch([
+          c.env.DB.prepare(`UPDATE messages SET is_read = 1 WHERE id IN (${placeholders(unreadIds.length)})`).bind(...unreadIds),
+          c.env.DB.prepare("UPDATE threads SET unread = MAX(0, unread - ?) WHERE thread_id = ?").bind(nUnread, tid),
+        ])
       : null;
   // 正文一次批量读取（免绑卡模式下逐封读取，长会话会超过每次 50 次 D1 查询的上限）
   const objs = await getMany(c.env, results.map((m) => `msg/${m.id}/body.json`));
@@ -304,7 +309,8 @@ async function threadAction(env: Env, s: Session, threadIds: string[], action: A
     const stmts: D1PreparedStatement[] = [];
     switch (action) {
       case "read":
-        stmts.push(run(`UPDATE messages SET is_read = 1 WHERE folder = 'inbox' AND ${inT} AND ${ms.sql}`));
+        // until：只标到这个时间为止的（页面用的是几秒前预取的内容时，刚到、还没显示出来的邮件不能算看过）
+        stmts.push(run(`UPDATE messages SET is_read = 1 WHERE folder = 'inbox' AND created_at <= ? AND ${inT} AND ${ms.sql}`, opts.until ?? Number.MAX_SAFE_INTEGER));
         break;
       case "unread":
         stmts.push(run(`UPDATE messages SET is_read = 0 WHERE ${latestInbox}`));
@@ -342,6 +348,8 @@ async function threadAction(env: Env, s: Session, threadIds: string[], action: A
         stmts.push(run(`UPDATE messages SET spam = 0, spam_at = NULL WHERE ${inT} AND ${ms.sql}`));
         break;
       case "snooze":
+        // 提醒期间会话不在收件箱里：同时标为已读，否则收件箱是空的、未读数却不是 0。到时间后会重新标为未读
+        stmts.push(run(`UPDATE messages SET is_read = 1 WHERE folder = 'inbox' AND ${inT} AND ${ms.sql}`));
         stmts.push(env.DB.prepare(`UPDATE threads SET snooze_until = ? WHERE ${inT}`).bind(opts.until ?? t + 3600, ...part));
         break;
       case "unsnooze":
@@ -371,7 +379,7 @@ async function threadAction(env: Env, s: Session, threadIds: string[], action: A
     }
     if (stmts.length) await env.DB.batch(stmts);
   }
-  if (!["label", "unlabel", "snooze", "delete", "purge_spam"].includes(action)) await touch(env, { threads: ids });
+  if (!["label", "unlabel", "delete", "purge_spam"].includes(action)) await touch(env, { threads: ids });
 }
 
 messages.post("/threads/action", async (c) => {
@@ -582,21 +590,24 @@ messages.get("/stats", async (c) => {
   const t = now();
   // 侧栏所需的全部计数：一次 batch，一次往返
   // 稍后提醒数走 idx_threads_snooze；垃圾邮件数直接用地址计数表汇总（之前要扫整张 threads 表）
-  const [boxes, drafts, counts, labels, prefs] = await c.env.DB.batch<any>([
-    c.env.DB.prepare(`SELECT mailbox, domain, total, unread, spam, last_at FROM mailbox_stats WHERE total > 0 AND ${ms.sql} ORDER BY domain, mailbox`).bind(...ms.args),
+  const [boxes, drafts, counts, labels, prefs, total] = await c.env.DB.batch<any>([
+    c.env.DB.prepare(`SELECT mailbox, domain, total, unread, spam, last_at FROM mailbox_stats WHERE ${ms.sql} ORDER BY domain, mailbox`).bind(...ms.args),
     c.env.DB.prepare("SELECT COUNT(*) AS n FROM drafts WHERE owner = ?").bind(s.userId),
     c.env.DB.prepare(`SELECT COUNT(*) AS snoozed FROM threads t WHERE snooze_until IS NOT NULL AND snooze_until > ? AND ${ts.sql}`).bind(t, ...ts.args),
     c.env.DB.prepare(`SELECT tl.label_id, SUM(t.unread) AS unread, COUNT(*) AS n FROM thread_labels tl JOIN threads t ON t.thread_id = tl.thread_id
       WHERE t.n_live > 0 AND ${ts.sql} GROUP BY tl.label_id`).bind(...ts.args),
     c.env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('pref_remote_images', 'backfill_v3')"),
+    c.env.DB.prepare("SELECT last_at FROM stats_total WHERE id = 1"),
   ]);
   const unread = boxes.results.reduce((a: number, b: any) => a + (b.unread || 0), 0);
-  const latestInboxAt = boxes.results.reduce((a: number, b: any) => Math.max(a, b.last_at || 0), 0);
+  // 必须和 /poll 取同一个值：页面拿它和轮询结果比较。之前这里只看还有邮件的地址，删掉最近那封邮件后就比轮询的小，
+  // 每次打开页面都会误报"收到新邮件"
+  const latestInboxAt = s.scope.all ? total.results[0]?.last_at ?? 0 : boxes.results.reduce((a: number, b: any) => Math.max(a, b.last_at || 0), 0);
   const pref = Object.fromEntries(prefs.results.map((r: any) => [r.key, r.value]));
   if (pref.backfill_v3 !== "done") c.executionCtx.waitUntil(backfillStep(c.env).catch(() => {}));
   return c.json({
     unread,
-    mailboxes: boxes.results,
+    mailboxes: boxes.results.filter((b: any) => b.total > 0),
     drafts: drafts.results[0]?.n ?? 0,
     snoozed: counts.results[0]?.snoozed ?? 0,
     spam: boxes.results.reduce((a: number, b: any) => a + (b.spam || 0), 0),
@@ -616,12 +627,16 @@ messages.get("/poll", async (c) => {
     : await c.env.DB.prepare(`SELECT COALESCE(SUM(unread), 0) AS unread, COALESCE(MAX(last_at), 0) AS latest FROM mailbox_stats WHERE ${ms.sql}`)
         .bind(...ms.args)
         .first<{ unread: number; latest: number }>();
+  // recent=1：since 之后到达、现在还没看过的邮件，页面提示和系统通知都按它决定要不要提醒。
+  // 已读（包括在别的设备上看过）、已归档、已删除的不算；关掉了通知的地址也不算
   let recent: unknown[] = [];
   if (c.req.query("recent") === "1") {
-    const since = Number(c.req.query("since") ?? 0);
+    const since = Number(c.req.query("since")) || 0;
     const r = await c.env.DB.prepare(
-      `SELECT from_name, from_addr, subject, mailbox, thread_id FROM messages
-       WHERE folder = 'inbox' AND ${live} AND spam = 0 AND created_at > ? AND ${ms.sql} ORDER BY created_at DESC LIMIT 3`,
+      `SELECT id, from_name, from_addr, subject, mailbox, thread_id, created_at FROM messages
+       WHERE folder = 'inbox' AND ${live} AND spam = 0 AND archived = 0 AND is_read = 0 AND COALESCE(parse_error, '') != 'pending'
+         AND created_at > ? AND ${ms.sql} AND NOT EXISTS (SELECT 1 FROM addresses a WHERE a.address = messages.mailbox AND a.muted = 1)
+       ORDER BY created_at DESC LIMIT 20`,
     ).bind(since, ...ms.args).all();
     recent = r.results;
   }
