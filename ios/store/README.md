@@ -13,6 +13,7 @@
 npm run ios:build
 ios/store/shots.sh <iPhone Pro Max 的 UDID> iphone
 ios/store/shots.sh <iPad Pro 13 的 UDID> ipad
+ios/store/shots.sh <iPhone Duo 的 UDID，先展开横放> duo
 node ios/store/compose.mjs
 ```
 

@@ -8,11 +8,18 @@ struct MailView: View {
     @State private var folder: MailFolder? = .inbox
     @State private var openThread: MailThread.ID?
     @State private var column = NavigationSplitViewColumn.content
+    /// 一打开就看得到邮件列表。用系统默认值的话，折叠屏竖着展开、小 iPad 竖屏时只剩一块「没有选中邮件」
+    @State private var columns = NavigationSplitViewVisibility.doubleColumn
+    /// 放不下两栏，系统把列表盖在正文上面（折叠屏竖着展开、iPad mini 竖屏）：选中邮件后要自己把列表收起来
+    @State private var overlaps = false
+    @State private var settled = false
     @State private var composing: ComposeRequest?
     @State private var showingSettings = false
 
+    private struct Reading: Equatable { var thread: MailThread.ID?; var overlaps: Bool }
+
     var body: some View {
-        NavigationSplitView(preferredCompactColumn: $column) {
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $column) {
             SidebarView(mail: mail, folder: $folder) { showingSettings = true }
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300)
         } content: {
@@ -25,6 +32,17 @@ struct MailView: View {
             } else {
                 ContentUnavailableView("没有选中邮件", systemImage: "envelope.open")
             }
+        }
+        .navigationSplitViewStyle(.balanced)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { overlaps = $0 }
+        .task(id: Reading(thread: openThread, overlaps: overlaps)) {
+            // 刚启动时分栏还没摆好，这时改会被系统忽略（点通知冷启动就是这样）
+            if !settled {
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
+                settled = true
+            }
+            withAnimation { columns = overlaps && openThread != nil ? .detailOnly : .doubleColumn }
         }
         .overlay { ToastOverlay() }
         .sheet(item: $composing) { ComposeView(request: $0, mail: mail) { composing = $0 } }

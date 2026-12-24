@@ -72,6 +72,8 @@ ios/dev/screens.sh <模拟器UDID> /tmp/shots en dark settings domains members
 
 界面语言默认跟随手机，中文以外的语言显示英文；在欢迎页右上角或「设置 → 语言」里可以改，当场生效（见 `App/AppLanguage.swift`）。取文字用 `String(localized:)`、写日期用 `.locale(.app)`，不要直接用 `Locale.current`。
 
+折叠屏（iPhone Duo）、分屏和转屏：不要写死屏幕尺寸、方向和机型。分栏时正文的按钮放在上面，不放底部（窗口从窄变宽后系统会漏掉正文栏的底部按钮）；宽度不够并排两栏时，打开邮件后要收起列表（`Mail/MailView.swift`）。改了布局要在 Duo 模拟器上合着、半开、展开、转屏各看一遍，也要开着应用时来回折叠。
+
 代码里直接写中文，英文在 `Mailcabin/en.lproj`（带数量的在 `.stringsdict`）。邮箱服务返回的说明也是中文，英文界面下用网页版的词典翻译（`App/ServerText.swift`）。核心包和通知扩展的文字也放在主应用里，用 `bundle: .app` 读取。
 
 ## 演示邮箱
