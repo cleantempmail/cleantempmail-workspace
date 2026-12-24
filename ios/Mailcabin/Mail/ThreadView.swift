@@ -12,6 +12,14 @@ struct ThreadView: View {
     @State private var choosing: ThreadChoice?
     @State private var newRule: MailRule?
 
+    @Environment(\.horizontalSizeClass) private var width
+
+    @ViewBuilder private var actions: some View {
+        Button(ThreadAction.remove(in: folder).title, systemImage: "trash") { act(.remove(in: folder), [threadID]) }
+        if let primary = ThreadAction.primary(in: folder) { Button(primary.title, systemImage: primary.icon) { act(primary, [threadID]) } }
+        Button("标签", systemImage: "tag") { choosing = .label([threadID]) }
+    }
+
     private var row: MailThread? { mail.list.threads.first { $0.id == threadID } }
 
     var body: some View {
@@ -37,12 +45,16 @@ struct ThreadView: View {
                     if let row { ThreadMenu(threads: [row], folder: folder, act: act, choose: { choosing = $0 }) }
                 }
             }
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button(ThreadAction.remove(in: folder).title, systemImage: "trash") { act(.remove(in: folder), [threadID]) }
-                if let primary = ThreadAction.primary(in: folder) { Button(primary.title, systemImage: primary.icon) { act(primary, [threadID]) } }
-                Button("标签", systemImage: "tag") { choosing = .label([threadID]) }
-                Spacer()
-                ReplyMenu(message: model?.last, reply: reply)
+            // 分栏时放在上面，和系统「邮件」一样。不能放底部：折叠屏展开、分屏变宽之后，系统会漏掉正文栏的底部按钮
+            if width == .regular {
+                ToolbarItemGroup(placement: .topBarTrailing) { actions }
+                ToolbarItem(placement: .topBarTrailing) { ReplyMenu(message: model?.last, reply: reply) }
+            } else {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    actions
+                    Spacer()
+                    ReplyMenu(message: model?.last, reply: reply)
+                }
             }
         }
         .threadChoice($choosing, mail: mail, folder: folder) { if row == nil { close() } }

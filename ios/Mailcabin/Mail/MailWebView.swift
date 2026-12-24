@@ -30,7 +30,7 @@ struct MailWebView: UIViewRepresentable {
         config.setURLSchemeHandler(MailResourceHandler(app: client), forURLScheme: MailResourceHandler.scheme)
         config.userContentController.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         config.userContentController.add(WeakHandler(context.coordinator), contentWorld: .defaultClient, name: "page")
-        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 340, height: 40), configuration: config)
+        let view = ResizingWebView(frame: CGRect(x: 0, y: 0, width: 340, height: 40), configuration: config)
         view.navigationDelegate = context.coordinator
         view.scrollView.isScrollEnabled = false
         view.scrollView.contentInsetAdjustmentBehavior = .never
@@ -59,7 +59,9 @@ struct MailWebView: UIViewRepresentable {
     /// 服务端的安全策略在响应头里，这里直接加载内容，所以写进页面本身
     static func document(_ html: String) -> String {
         let style = isPlain(html) ? #"<style id="cfm-plain">\#(plainStyle)</style>"# : ""
-        let policy = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: \#(MailResourceHandler.scheme):; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">"#
+        let security = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: \#(MailResourceHandler.scheme):; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">"#
+        // 没说明宽度的页面，系统会按电脑宽度排版再缩小，字小得看不清
+        let policy = html.contains("name=\"viewport\"") || html.contains("name=viewport") ? security : security + #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
         if let head = html.range(of: "<head>") { return html.replacingCharacters(in: head, with: "<head>" + policy).replacingOccurrences(of: "</head>", with: style + "</head>") }
         return policy + style + html
     }
@@ -85,7 +87,8 @@ struct MailWebView: UIViewRepresentable {
       const post = (m) => webkit.messageHandlers.page.postMessage(m);
       const quoteSelector = '.gmail_quote, blockquote[type=cite], .cfm-quote, #divRplyFwdMsg, .yahoo_quoted';
       const viewport = document.querySelector('meta[name=viewport]') || document.head.appendChild(Object.assign(document.createElement('meta'), { name: 'viewport' }));
-      let width = 0;
+      const original = viewport.content || 'width=device-width, initial-scale=1';
+      let width = 0, resizing;
       // 写死的黑、灰文字颜色去掉，跟随深浅色；彩色的强调保留
       if (document.getElementById('cfm-plain')) document.querySelectorAll('[style*=color], font[color]').forEach((n) => {
         const c = (getComputedStyle(n).color.match(/\\d+/g) || []).slice(0, 3).map(Number);
@@ -99,6 +102,8 @@ struct MailWebView: UIViewRepresentable {
         const r = document.documentElement.getBoundingClientRect();
         post({ height: Math.ceil(Math.max(document.body.scrollHeight, r.height)), width: width || innerWidth, quotes: hasQuotes, blocked });
       };
+      // 折叠屏展开、转屏、分屏：按新的宽度从头量，否则还是按原来的宽度缩放，下半截会被切掉
+      window.cfmResize = () => { clearTimeout(resizing); resizing = setTimeout(() => { width = 0; viewport.content = original; setTimeout(measure, 60); }, 80); };
       window.cfmQuotes = (on) => { document.body.classList.toggle('cfm-hide-quotes', !on); measure(); };
       if (hasQuotes) document.body.classList.add('cfm-hide-quotes');
       // 个人邮件末尾（以及折叠的引用前面）常有一串空行，去掉它们留下的空白
@@ -149,6 +154,19 @@ struct MailWebView: UIViewRepresentable {
             loaded = nil
             view.loadHTMLString(MailWebView.document(parent.html), baseURL: MailResourceHandler.base)
         }
+    }
+}
+
+/// 宽度变化时让页面重新量一遍
+private final class ResizingWebView: WKWebView {
+    private var lastWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, abs(bounds.width - lastWidth) > 1 else { return }
+        // 第一次是刚摆好位置，页面加载完自己会量
+        if lastWidth > 0 { evaluateJavaScript("window.cfmResize && cfmResize()", in: nil, in: .defaultClient) }
+        lastWidth = bounds.width
     }
 }
 

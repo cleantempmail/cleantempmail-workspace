@@ -31,6 +31,7 @@ struct DebugScreen: View {
     @ViewBuilder private var page: some View {
         switch name {
         case "settings": SettingsView(mail: mail)
+        case "wide-mail": WideMail(app: app)
         case "setup":
             if let zone = try? JSONDecoder().decode(CloudflareZone.self, from: Data(#"{"id":"z","name":"example.com","status":"active"}"#.utf8)) {
                 NavigationStack { SetupPageView(setup: SetupModel(app: app, finished: zone)) }
@@ -75,6 +76,21 @@ struct DebugScreen: View {
         case "identities": IdentityList(mail: mail)
         case "labels": LabelList(mail: mail)
         default: Text(verbatim: "没有这一页：\(name)")
+        }
+    }
+}
+/// 固定 600 像素宽的营销邮件：检查缩放和高度。最下面的绿条完整可见才对
+private struct WideMail: View {
+    let app: AppModel
+    @State private var info = MailWebView.PageInfo()
+    private let html = "<html><head><meta name=viewport content=\"width=device-width, initial-scale=1\"></head><body style=\"margin:0\"><table width=600 cellspacing=0 style=\"width:600px\">"
+        + (1...8).map { "<tr><td style=\"height:70px;background:\($0 % 2 == 0 ? "#dbe8ff" : "#fff");font:24px sans-serif\">第 \($0) 段，共 600 像素宽</td></tr>" }.joined()
+        + "<tr><td style=\"height:60px;background:#1a9e4b;color:#fff;font:24px sans-serif\">到底了</td></tr></table></body></html>"
+
+    var body: some View {
+        ScrollView {
+            MailWebView(html: html, showQuotes: true, client: app, info: $info) { _ in }.frame(height: max(info.height, 40)).border(.red)
+            Text(verbatim: "高度 \(Int(info.height))").padding()
         }
     }
 }

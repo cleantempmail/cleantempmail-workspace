@@ -26,8 +26,9 @@ struct ConnectResendView: View {
                     .foregroundStyle(.secondary)
                 ErrorText(message: error)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: 560, alignment: .leading)
             .padding([.horizontal, .top], 26)
+            .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom) {
@@ -35,6 +36,7 @@ struct ConnectResendView: View {
                 PrimaryButton(title: "连接 Resend", busy: working) { Task { await connect() } }
                 Button("以后再说") { dismiss() }.disabled(working)
             }
+            .frame(maxWidth: 560)
             .padding(.horizontal, 26)
             .padding(.vertical, 12)
         }
