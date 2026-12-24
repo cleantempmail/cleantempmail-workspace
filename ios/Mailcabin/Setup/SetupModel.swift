@@ -64,21 +64,21 @@ final class SetupModel {
     }
 
     static func explain(_ error: any Error) -> String {
-        isConnectivityError(error) ? "网络连不上，请检查网络后再试。" : error.localizedDescription
+        isConnectivityError(error) ? String(localized: "网络连不上，请检查网络后再试。") : ServerText.shown(error.localizedDescription)
     }
 
     // MARK: 授权和选择
 
     func start(_ authenticate: Authenticate) async {
-        guard !app.config.cloudflareClientID.isEmpty else {
-            error = "这个版本还没有配置 Cloudflare 授权。"
+        guard app.config.canOpenMailbox else {
+            error = String(localized: "这个版本还没有配置 Cloudflare 授权。")
             return
         }
         await perform {
             session = try await app.authorizeCloudflare(authenticate)
             let accounts = try await api!.accounts()
             guard let only = accounts.first else {
-                error = "这个 Cloudflare 登录里没有可用的账户。"
+                error = String(localized: "这个 Cloudflare 登录里没有可用的账户。")
                 return
             }
             if accounts.count == 1 { try await open(account: only.id) } else { page = .chooseAccount(accounts) }
@@ -166,7 +166,7 @@ final class SetupModel {
             steps[.receive] = .running
             let client = MailboxClient(url: deployment.url, session: login.session, http: app.http)
             let result = try await client.addDomain(zone: zone.id, replaceMX: replaceExisting, cloudflare: token)
-            guard result.ok else { throw MailboxError(status: 400, message: result.steps.last { !$0.ok }?.detail ?? "没能接通收信", code: nil) }
+            guard result.ok else { throw MailboxError(status: 400, message: result.steps.last { !$0.ok }?.detail ?? String(localized: "没能接通收信"), code: nil) }
             let inspector = inspector(api)
             async let anyone = inspector.canSendToAnyone(account: deployment.accountID)
             async let address = inspector.attachAddress(zone: zone, deployment: deployment)

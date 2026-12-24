@@ -475,10 +475,10 @@ function domainMenu(anchor, name) {
         const checkbox = store.settings?.resendConfigured
           ? { label: "同时从 Resend 删除这个域名（释放名额）", checked: d.send_provider === "resend" || d.fallback_provider === "resend" }
           : null;
-        if (!(await confirmDialog({ title: `移除 ${name}？`, message: "将恢复配置前的 Catch-all 规则（如果有），之后不再接收新邮件。已收到的邮件会保留。", confirmLabel: "移除", danger: true, checkbox }))) return;
+        if (!(await confirmDialog({ title: `移除 ${name}？`, message: "将恢复接通之前的收信设置（Catch-all 规则和 MX 记录），之后不再接收新邮件。已收到的邮件会保留。", confirmLabel: "移除", danger: true, checkbox }))) return;
         try {
           const r = await api(`/domains/${encodeURIComponent(name)}${checkbox?.checked ? "?resend=1" : ""}`, { method: "DELETE" });
-          toast(r.restored ? `已移除 ${name}，并恢复了原来的 Catch-all 规则` : `已移除 ${name}`);
+          toast(r.restored || r.mx ? `已移除 ${name}，并恢复了原来的收信设置` : `已移除 ${name}`);
           if (r.resend) toast(r.resend, { type: "info", duration: 7000 });
           emit("domains:refresh");
         } catch (e) {
@@ -578,9 +578,9 @@ async function provision(m, zoneId, name, replaceMx = false) {
     clearInterval(tick);
     if (r.conflict) {
       m.body.innerHTML = `<div class="prov">
-        <div class="notice warn">${icon("alert")}<div><b>${esc(name)} 正在使用其他邮件服务</b><p>继续将删除下面这些 MX 记录（会先备份），原来的邮箱（如 Microsoft 365、Google Workspace）将收不到新邮件。</p>
-        <ul class="mx-list">${r.conflict.mx.map((x) => `<li><code>${esc(x.content)}</code><span class="muted">优先级 ${x.priority ?? "-"}</span></li>`).join("")}</ul></div></div>
-        <div class="modal-inline-actions"><button class="btn" data-cancel>取消</button><button class="btn danger-solid" data-go>删除这些记录并继续</button></div></div>`;
+        <div class="notice warn">${icon("alert")}<div><b>${esc(name)} 正在使用其他邮件服务</b><p>${r.conflict.mx.length ? "继续将删除下面这些 MX 记录（会先备份），原来的邮箱（如 Microsoft 365、Google Workspace）将收不到新邮件。" : "继续后，所有地址的新邮件都改由本应用接收，原来的地方不再收到。原来的设置会先备份，移除域名时恢复。"}</p>
+        <ul class="mx-list">${r.conflict.mx.map((x) => `<li><code>${esc(x.content)}</code><span class="muted">优先级 ${x.priority ?? "-"}</span></li>`).join("")}${r.conflict.catchAll ? `<li><code>${esc(r.conflict.catchAll)}</code><span class="muted">现在接收所有地址的邮件</span></li>` : ""}</ul></div></div>
+        <div class="modal-inline-actions"><button class="btn" data-cancel>取消</button><button class="btn danger-solid" data-go>${r.conflict.mx.length ? "删除这些记录并继续" : "改由本应用接收"}</button></div></div>`;
       m.body.querySelector("[data-cancel]").onclick = () => m.close();
       m.body.querySelector("[data-go]").onclick = () => provision(m, zoneId, name, true);
       return;

@@ -17,6 +17,7 @@ struct ThreadListView: View {
         List(selection: $openThread) {
             ListNotices(list: list, waitingDomain: app.waitingForDomain ? app.account?.domain : nil)
             // 和邮件同时出现：先单独占一行的话，邮件插进来时大标题会被顶出屏幕
+            if app.isDemo, list.folder == .inbox, list.search.isEmpty, !selecting, list.loaded || !list.threads.isEmpty { DemoNotice() }
             if list.folder == .inbox, list.search.isEmpty, app.suggestsPush, !selecting, list.loaded || !list.threads.isEmpty { PushPrompt() }
             let rows = list.rows
             ForEach(rows) { thread in
@@ -158,6 +159,26 @@ private struct ListNotices: View {
                 .listRowBackground(Color.secondary.opacity(0.1))
                 .selectionDisabled()
         }
+    }
+}
+
+/// 演示邮箱顶部的说明
+private struct DemoNotice: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "sparkles.rectangle.stack").font(.title2).foregroundStyle(.tint).frame(width: 42).padding(.leading, 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("这是演示邮箱").font(.subheadline.weight(.semibold))
+                Text("随便试，邮件不会真的发出").font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("退出演示") { Task { await app.disconnect() } }.buttonStyle(.bordered).buttonBorderShape(.capsule).fontWeight(.semibold)
+        }
+        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 16))
+        .alignmentGuide(.listRowSeparatorLeading) { _ in ThreadRow.textInset }
+        .selectionDisabled()
     }
 }
 

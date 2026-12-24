@@ -5,6 +5,8 @@
 //   2. 手机把网址登记到用户自己的邮箱服务（和浏览器的 Web Push 订阅是同一个接口）
 //   3. 邮箱服务收到新邮件时访问这个网址，中转通知手机「有新邮件」，手机自己去取发件人和主题
 //
+// 另外还有一个授权回调地址 /oauth/cloudflare，只负责跳回应用。
+//
 // 中转不保存任何东西：推送标识加密后就写在网址里。它看不到邮件、发件人、主题和邮箱地址，也不记录请求。
 
 export interface Env {
@@ -122,6 +124,13 @@ async function limited(env: Env, key: string): Promise<boolean> {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    // Cloudflare 只接受 https 的授权回调地址：授权完成后先到这里，马上跳回应用（应用的网址协议就是它的 Bundle ID）。
+    // 授权码要配合手机里的校验码（PKCE）才能换到授权，经过这里也没用；同样不保存、不记录
+    if (req.method === "GET" && url.pathname === "/oauth/cloudflare") {
+      const back = new URLSearchParams();
+      for (const k of ["code", "state", "error", "error_description"]) if (url.searchParams.has(k)) back.set(k, url.searchParams.get(k)!);
+      return new Response(null, { status: 302, headers: { Location: `${env.APNS_TOPIC}:/oauth/cloudflare?${back}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+    }
     if (req.method === "GET" && url.pathname === "/") return new Response("Mailcabin push relay. It stores nothing.\n");
     if (req.method !== "POST") return json({ error: "not found" }, 404);
 

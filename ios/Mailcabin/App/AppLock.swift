@@ -16,6 +16,16 @@ enum AppLock {
         }
     }
 
+    static var icon: String {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return switch context.biometryType {
+        case .faceID: "faceid"
+        case .touchID: "touchid"
+        default: "lock.fill"
+        }
+    }
+
     static func unlock() async -> Bool { (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: String(localized: "打开你的邮箱"))) ?? false }
 }
 

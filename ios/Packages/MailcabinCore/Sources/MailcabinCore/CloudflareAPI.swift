@@ -11,9 +11,9 @@ public struct CloudflareError: LocalizedError, Equatable {
     public func has(_ code: Int) -> Bool { items.contains { $0.code == code } }
     public var isPermission: Bool { status == 401 || status == 403 && !has(10042) }
     public var errorDescription: String? {
-        if isPermission { return "Cloudflare 授权的权限不够，请重新授权并保持所有选项勾选。" }
-        if status == 429 || status >= 500 { return "Cloudflare 暂时出了问题，请过一会儿重试。" }
-        return "Cloudflare：" + (items.map { "\($0.message)（\($0.code)）" }.joined(separator: "；").nonEmpty ?? "HTTP \(status)")
+        if isPermission { return String(localized: "Cloudflare 授权的权限不够，请重新授权并保持所有选项勾选。", bundle: .app) }
+        if status == 429 || status >= 500 { return String(localized: "Cloudflare 暂时出了问题，请过一会儿重试。", bundle: .app) }
+        return "Cloudflare: " + (items.map { "\($0.message) (\($0.code))" }.joined(separator: "; ").nonEmpty ?? "HTTP \(status)")
     }
 }
 
@@ -107,7 +107,7 @@ public struct CloudflareAPI: Sendable {
             }
             if let result = reply?.result { return (result, reply?.result_info?.total_pages ?? 1) }
             if let none = Ignored.none as? T { return (none, 1) }
-            throw CloudflareError(status: response.statusCode, items: [.init(code: 0, message: "返回的内容无法识别")])
+            throw CloudflareError(status: response.statusCode, items: [.init(code: 0, message: String(localized: "返回的内容无法识别", bundle: .app))])
         }
     }
 

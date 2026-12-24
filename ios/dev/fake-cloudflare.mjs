@@ -24,10 +24,9 @@ const { Miniflare, Log, LogLevel, convertV4MiniflareOptions } = require("minifla
 const esbuild = require("esbuild");
 
 export const CLIENT_ID = "dev-client";
-export const REDIRECT = "com.cleantempmail.mailcabin:/oauth/cloudflare";
 const RESEND_REDIRECT = "com.cleantempmail.mailcabin:/oauth/resend";
-// 真实存在的权限名（2026-12-23 用 cf iam oauth-scopes list 核对过），申请了别的会像真的一样被拒绝
-const SCOPES = new Set("offline_access user-details.read account-settings.read workers-scripts.read workers-scripts.write workers-routes.write d1.read d1.write workers-r2.read workers-r2.write workers-kv-storage.read workers-kv-storage.write zone.read zone.write zone-settings.read zone-settings.write dns.read dns.write email-routing-rule.read email-routing-rule.write email-routing-address.read email-routing-address.write email-sending.read email-sending.write ai.read analytics.read".split(" "));
+// 真实存在的权限名（2026-12-23 用 cf iam oauth-scopes list 和控制台的授权应用页面核对过），申请了别的会像真的一样被拒绝
+const SCOPES = new Set("offline_access user-details.read account-settings.read workers-scripts.read workers-scripts.write workers-scripts.metadata_read workers-scripts.content_read workers-scripts.edit workers-scripts.admin workers-routes.write d1.read d1.write workers-r2.read workers-r2.write workers-kv-storage.read workers-kv-storage.write zone.read zone.write zone-settings.read zone-settings.write dns.read dns.write email-routing-rule.read email-routing-rule.write email-routing-address.read email-routing-address.write email-sending.read email-sending.write ai.read analytics.read".split(" "));
 
 const id = (n = 16) => randomBytes(n).toString("hex");
 const sha = (s) => createHash("sha256").update(s).digest("base64url");
@@ -54,6 +53,7 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
     codes: {}, tokens: {}, refresh: {}, uploads: {},
     dnsDelay: 3000, fail: {}, // fail["PUT /workers/scripts"] = 次数：让某个接口先失败几次
     resend: { clients: {}, codes: {}, tokens: {}, refresh: {}, domains: [], keys: [], sent: [], verifyAfter: 2 },
+    suppressions: [{ id: "sup-1", email: "gone@partner.test", reason: "hard_bounce" }],
     calls: [], pushes: [],
   });
   function zone(zid, name, { mx, catchAll } = {}) {
@@ -204,6 +204,47 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
         S.buckets.push(name);
         return ok({ name });
       }
+      const bucket = p.match(/^\/r2\/buckets\/([^/]+)$/);
+      if (bucket && method === "DELETE") {
+        if (!need("workers-r2.write")) return no();
+        if (!S.buckets.includes(bucket[1])) return err(404, 10006, "The specified bucket does not exist.");
+        const files = mf && (await (await mf.getR2Bucket("MAIL")).list({ limit: 1 })).objects.length;
+        if (files) return err(409, 10008, "The bucket you tried to delete is not empty.");
+        S.buckets = S.buckets.filter((x) => x !== bucket[1]);
+        return ok({});
+      }
+      const gone = p.match(/^\/(d1\/database|storage\/kv\/namespaces|workers\/domains|workers\/scripts)\/([^/]+)$/);
+      if (gone && gone[1] === "d1/database" && method === "GET") {
+        if (!need("d1.read", "d1.write")) return no();
+        const d = S.d1.find((x) => x.uuid === gone[2]);
+        return d ? ok(d) : err(404, 7404, "The database could not be found");
+      }
+      if (gone && method === "DELETE") {
+        const [, kind, key] = gone;
+        if (kind === "d1/database") {
+          if (!need("d1.write")) return no();
+          if (!S.d1.some((d) => d.uuid === key)) return err(404, 7404, "The database could not be found");
+          S.d1 = S.d1.filter((d) => d.uuid !== key);
+          return ok(null);
+        }
+        if (kind === "storage/kv/namespaces") {
+          if (!need("workers-kv-storage.write")) return no();
+          if (!S.kv.some((k) => k.id === key)) return err(404, 10013, "namespace not found");
+          S.kv = S.kv.filter((k) => k.id !== key);
+          return ok(null);
+        }
+        // 2026-09 起的新权限：新建和删除 Worker 都要 Admin，旧的 Workers Scripts Write 只够更新已有的
+        if (!need("workers-scripts.admin") || (kind === "workers/domains" && !need("workers-routes.write"))) return no();
+        if (kind === "workers/domains") {
+          S.domains = S.domains.filter((d) => d.id !== key);
+          return ok(null);
+        }
+        if (!S.scripts[key]) return err(404, 10007, "This Worker does not exist on your account.");
+        delete S.scripts[key];
+        await mf?.dispose();
+        mf = null;
+        return ok(null);
+      }
       if (p === "/d1/database") {
         if (method === "GET") return need("d1.read", "d1.write") ? ok(S.d1.filter((d) => !url.searchParams.get("name") || d.name.includes(url.searchParams.get("name")))) : no();
         if (!need("d1.write")) return no();
@@ -235,10 +276,10 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
         S.kv.push(k);
         return ok(k);
       }
-      if (p === "/workers/scripts") return need("workers-scripts.read", "workers-scripts.write") ? ok(Object.values(S.scripts).map((s) => ({ id: s.id }))) : no();
+      if (p === "/workers/scripts") return need("workers-scripts.read", "workers-scripts.admin") ? ok(Object.values(S.scripts).map((s) => ({ id: s.id }))) : no();
       if (p === "/workers/subdomain") {
-        if (method === "GET") return !need("workers-scripts.read", "workers-scripts.write") ? no() : S.subdomain ? ok({ subdomain: S.subdomain }) : err(404, 10007, "This account does not have a workers.dev subdomain");
-        if (!need("workers-scripts.write")) return no();
+        if (method === "GET") return !need("workers-scripts.read", "workers-scripts.admin") ? no() : S.subdomain ? ok({ subdomain: S.subdomain }) : err(404, 10007, "This account does not have a workers.dev subdomain");
+        if (!need("workers-scripts.admin")) return no();
         S.subdomain = req.json().subdomain;
         return ok({ subdomain: S.subdomain });
       }
@@ -258,20 +299,20 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
         return [201, { success: true, errors: [], messages: [], result: { jwt } }];
       }
       if (p === "/workers/domains") {
-        if (!need("workers-scripts.write", "workers-routes.write")) return no();
-        if (method === "GET") return ok(S.domains.filter((d) => !url.searchParams.get("hostname") || d.hostname === url.searchParams.get("hostname")));
-        const d = req.json();
+        if (!need("workers-scripts.admin") || (method !== "GET" && !need("workers-routes.write"))) return no();
+        if (method === "GET") return ok(S.domains.filter((d) => ["hostname", "service"].every((k) => !url.searchParams.get(k) || d[k] === url.searchParams.get(k))));
+        const d = { id: id(), ...req.json() };
         const z = S.zones.find((x) => x.id === d.zone_id);
         if (!z || !d.hostname.endsWith(z.name)) return err(400, 100116, "Invalid zone");
         if (z.dns.some((r) => r.name === d.hostname)) return err(409, 100117, "Hostname already has externally managed DNS records (A, CNAME, etc).");
         S.domains = [...S.domains.filter((x) => x.hostname !== d.hostname), d];
-        return ok({ id: id(), ...d });
+        return ok(d);
       }
       const w = p.match(/^\/workers\/scripts\/([^/]+)(\/.*)?$/);
       if (w) {
         const s = S.scripts[w[1]];
         const sub = w[2] ?? "";
-        if (method === "GET" ? !need("workers-scripts.read", "workers-scripts.write") : !need("workers-scripts.write")) return no();
+        if (method === "GET" ? !need("workers-scripts.read", "workers-scripts.admin") : !need("workers-scripts.admin")) return no();
         if (sub === "/assets-upload-session") {
           const { manifest } = req.json();
           for (const [k, v] of Object.entries(manifest)) if (!k.startsWith("/") || !/^[0-9a-f]{2,32}$/.test(v.hash)) return err(400, 10304, "Invalid manifest");
@@ -297,6 +338,13 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
           if (method === "POST") s.dev = req.json().enabled;
           return ok({ enabled: s.dev });
         }
+      }
+      if (p === "/email/sending/suppressions") return need("email-sending.read", "email-sending.write") ? ok(S.suppressions) : no();
+      const lifted = p.match(/^\/email\/sending\/suppressions\/(.+)$/);
+      if (lifted && method === "DELETE") {
+        if (!need("email-sending.write")) return no();
+        S.suppressions = S.suppressions.filter((x) => x.id !== lifted[1]);
+        return ok(null);
       }
       if (p === "/email/sending/limits") return need("email-sending.read", "email-sending.write") ? ok({ recipient_mode: S.free ? "verified" : "arbitrary" }) : no();
       return err(404, 7003, `not implemented: ${method} ${path}`);
@@ -327,6 +375,12 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
     if (p === "/email/routing") return need("zone-settings.read", "zone-settings.write", "email-routing-rule.read") ? ok({ enabled: z.routing, status: z.routing ? "ready" : "unconfigured" }) : no();
     if (p === "/email/routing/dns") {
       if (!need("zone-settings.write")) return no();
+      if (method === "DELETE") {
+        z.routing = false;
+        z.mxAt = null;
+        z.dns = z.dns.filter((r) => !/mx\.cloudflare\.net/.test(r.content));
+        return ok({ enabled: false });
+      }
       if (z.dns.some((r) => r.type === "MX" && !/mx\.cloudflare\.net$/.test(r.content))) return err(400, 2008, "Non-Cloudflare MX records exist");
       if (!z.routing) {
         z.routing = true;
@@ -485,7 +539,7 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
     const p = url.pathname;
     let out;
     try {
-      if (p === "/oauth2/auth") out = authorize(url, { store: S, scopes: SCOPES, title: "Cloudflare 授权（本地模拟）", allowRedirect: (c, r) => c === CLIENT_ID && r === REDIRECT });
+      if (p === "/oauth2/auth") out = authorize(url, { store: S, scopes: SCOPES, title: "Cloudflare 授权（本地模拟）", allowRedirect: (c, r) => c === CLIENT_ID && r === `${origin}/relay/oauth/cloudflare` });
       else if (p === "/oauth2/token") out = token(req.form(), S, S.tokenTtl ?? 3600);
       else if (p === "/oauth2/revoke") out = (delete S.refresh[req.form().get("token")], [200, {}]);
       else if (p.startsWith("/client/v4/")) {
@@ -496,8 +550,9 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
         out = resend(nreq.method, p.slice(7), url, req);
         log(`resend ${nreq.method} ${p.slice(7)} → ${out[0]}`);
       } else if (p.startsWith("/relay/")) {
-        const r = await relay.dispatchFetch(RELAY + p.slice(6), { method: nreq.method, body, headers: { "content-type": "application/json" } });
-        out = [r.status, await r.json().catch(() => ({}))];
+        const get = nreq.method === "GET";
+        const r = await relay.dispatchFetch(RELAY + p.slice(6) + url.search, { method: nreq.method, redirect: "manual", ...(get ? {} : { body, headers: { "content-type": "application/json" } }) });
+        out = r.status === 302 ? [302, r.headers.get("location")] : [r.status, await r.json().catch(() => ({}))];
       } else if (p.startsWith("/apns/")) out = apns(p, req);
       else if (p === "/dns-query") {
         const z = S.zones.find((x) => x.name === url.searchParams.get("name"));

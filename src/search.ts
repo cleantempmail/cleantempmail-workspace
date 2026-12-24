@@ -19,6 +19,12 @@ export function ftsStatement(env: Env, rowid: number, m: { subject: string; peop
   );
 }
 
+// 附件名和正文放在一起搜索。下划线等分隔符换成空格，"报价单_2026.pdf" 搜 "2026" 也能找到
+export function withFiles(body: string, files: { filename: string; inline?: boolean }[] | undefined): string {
+  const names = (files ?? []).filter((f) => !f.inline).map((f) => f.filename.replace(/[_\-.]+/g, " ").trim()).filter(Boolean);
+  return names.length ? `${names.join(" ")}\n${body}` : body;
+}
+
 export function peopleText(...parts: (string | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ").replace(/[<>"\[\]{}]/g, " ");
 }

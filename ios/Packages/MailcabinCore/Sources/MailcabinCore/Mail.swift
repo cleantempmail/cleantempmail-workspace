@@ -81,10 +81,10 @@ public struct MailThread: Codable, Sendable, Identifiable, Hashable {
     public func title(sentView: Bool) -> String {
         if sentView || people.allSatisfy({ $0.me == true }) {
             let to = recipients.map(\.display)
-            return to.isEmpty ? senderAddress : to.joined(separator: "、")
+            return to.isEmpty ? senderAddress : to.joined(separator: .nameSeparator)
         }
         let names = people.filter { $0.me != true }.map { $0.name?.nonEmpty ?? $0.address ?? "" }.filter { !$0.isEmpty }
-        return names.isEmpty ? (senderName.nonEmpty ?? senderAddress) : names.prefix(3).joined(separator: "、")
+        return names.isEmpty ? (senderName.nonEmpty ?? senderAddress) : names.prefix(3).joined(separator: .nameSeparator)
     }
 
     /// 头像用谁的：最新一封是别人发的就用这个人，否则用会话里的其他人；只有自己发的就用收件人
@@ -339,6 +339,8 @@ public struct MailTemplate: Codable, Sendable, Identifiable, Hashable {
     public var name: String
     public var subject: String?
     public var html: String?
+
+    public init(id: String = UUID().uuidString.lowercased(), name: String = "", subject: String? = nil, html: String? = nil) { (self.id, self.name, self.subject, self.html) = (id, name, subject, html) }
 }
 
 /// 在看哪一类邮件

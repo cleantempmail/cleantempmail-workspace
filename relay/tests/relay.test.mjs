@@ -90,3 +90,14 @@ test("乱写的网址是 410；其他路径 404；刷得太快被限制", async 
   for (let i = 0; i < 7; i++) codes.push((await notify(endpoint)).status);
   assert.ok(codes.includes(429), codes.join());
 });
+
+test("授权回调：只把需要的参数带回应用，不会跳到别的地方", async () => {
+  const r = await mf.dispatchFetch("https://relay.test/oauth/cloudflare?code=abc%2B1&state=s%20t&scope=x&redirect=https%3A%2F%2Fevil.test", { redirect: "manual" });
+  assert.equal(r.status, 302);
+  const to = new URL(r.headers.get("location"));
+  assert.equal(to.protocol, "com.example.app:");
+  assert.equal(to.pathname, "/oauth/cloudflare");
+  assert.deepEqual(Object.fromEntries(to.searchParams), { code: "abc+1", state: "s t" });
+  const denied = await mf.dispatchFetch("https://relay.test/oauth/cloudflare?error=access_denied&state=s", { redirect: "manual" });
+  assert.match(denied.headers.get("location"), /^com\.example\.app:\/oauth\/cloudflare\?.*error=access_denied/);
+});

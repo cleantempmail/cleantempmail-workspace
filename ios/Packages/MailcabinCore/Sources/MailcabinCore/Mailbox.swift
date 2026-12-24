@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct MailboxError: LocalizedError, Equatable {
     public var status: Int
@@ -53,6 +54,11 @@ public struct MailDomain: Decodable, Sendable, Identifiable, Equatable {
     public var send_provider: String
     public var send_status: String
     public var send_detail: String?
+    public var fallback_provider: String?
+    public var fallback_status: String?
+    public var fallback_detail: String?
+    public var message_count: Int?
+    var route_intercepts: String?
     public var id: String { name }
 }
 
@@ -60,6 +66,8 @@ public struct SetupStep: Decodable, Sendable, Equatable {
     public var step: String
     public var ok: Bool
     public var detail: String?
+
+    public init(step: String, ok: Bool, detail: String? = nil) { (self.step, self.ok, self.detail) = (step, ok, detail) }
 }
 
 /// 和用户自己的邮箱服务通信
@@ -67,6 +75,7 @@ public struct MailboxClient: Sendable {
     public let url: URL
     let session: String?
     let http: any HTTPTransport
+    var cloudflare: String?
 
     public init(url: URL, session: String?, http: any HTTPTransport) {
         self.url = url
@@ -89,21 +98,32 @@ public struct MailboxClient: Sendable {
         }
         let (data, response) = try await http.send(authorized(request))
         guard response.statusCode < 300 else { throw failure(data, response.statusCode) }
+        // 旧版本没有的接口会返回网页（状态码也是 200）
+        if data.first == UInt8(ascii: "<") { throw MailboxError(status: 404, message: String(localized: "这个邮箱的版本太旧，还没有这个功能。请先更新邮箱服务。", bundle: .app), code: nil) }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
     func authorized(_ request: URLRequest) -> URLRequest {
-        guard let session else { return request }
         var request = request
+        if let cloudflare { request.setValue(cloudflare, forHTTPHeaderField: "X-Cloudflare-Token") }
+        if let device = Self.device { request.setValue(device, forHTTPHeaderField: "X-Device") }
+        guard let session else { return request }
         request.setValue("Bearer \(session)", forHTTPHeaderField: "Authorization")
         // 用户自己部署的邮箱可能还是旧版本，只认网页用的 Cookie；会话本身是同一种
         request.setValue("__Host-sid=\(session)", forHTTPHeaderField: "Cookie")
         return request
     }
 
+    /// 设备列表里显示的名字（"iPhone; iOS 27.3"），应用启动时设置
+    public static var device: String? {
+        get { deviceName.withLock { $0 } }
+        set { deviceName.withLock { $0 = newValue } }
+    }
+    private static let deviceName = OSAllocatedUnfairLock<String?>(initialState: nil)
+
     func failure(_ data: Data, _ status: Int) -> MailboxError {
         let failure = try? JSONDecoder().decode(Failure.self, from: data)
-        return MailboxError(status: status, message: failure?.error ?? "邮箱服务出错（\(status)）", code: failure?.code)
+        return MailboxError(status: status, message: failure?.error ?? String(localized: "邮箱服务出错（\(status)）", bundle: .app), code: failure?.code)
     }
 
     // MARK: 登录
@@ -126,13 +146,18 @@ public struct MailboxClient: Sendable {
         let (data, response) = try await http.send(URLRequest("POST", target, headers: ["Content-Type": "application/json"], body: JSONEncoder().encode(Body(password: password))))
         guard response.statusCode < 300 else {
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
-            throw MailboxError(status: response.statusCode, message: failure?.error ?? "这个网址不是 Mailcabin 能连接的邮箱，请检查后再试。", code: failure?.code)
+            throw MailboxError(status: response.statusCode, message: failure?.error ?? String(localized: "这个网址不是 Mailcabin 能连接的邮箱，请检查后再试。", bundle: .app), code: failure?.code)
         }
+        guard let session = Self.session(in: response, for: target) else {
+            throw MailboxError(status: 400, message: String(localized: "这个网址不是 Mailcabin 能连接的邮箱，请检查后再试。", bundle: .app), code: nil)
+        }
+        return session
+    }
+
+    static func session(in response: HTTPURLResponse, for url: URL) -> String? {
         let headers = response.allHeaderFields as? [String: String] ?? [:]
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: target)
-        guard let session = cookies.first(where: { $0.name == "__Host-sid" || $0.name == "sid" })?.value, session.count == 64, session.allSatisfy(\.isHexDigit) else {
-            throw MailboxError(status: 400, message: "这个网址不是 Mailcabin 能连接的邮箱，请检查后再试。", code: nil)
-        }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
+        guard let session = cookies.first(where: { $0.name == "__Host-sid" || $0.name == "sid" })?.value, session.count == 64, session.allSatisfy(\.isHexDigit) else { return nil }
         return session
     }
 
@@ -155,9 +180,18 @@ public struct MailboxClient: Sendable {
     // MARK: 域名
 
     public struct DomainResult: Decodable, Sendable {
+        public struct Conflict: Decodable, Sendable { public struct MX: Decodable, Sendable { public var content: String }
+            public var mx: [MX]
+            /// 「所有地址」已经转发到别处，或交给了别的程序
+            public var catchAll: String?
+            public var destinations: [String] { mx.map(\.content) + [catchAll].compactMap(\.self) }
+        }
         public var ok: Bool
         public var domain: String?
         public var steps: [SetupStep]
+        /// 正在用别的邮箱服务：要用户同意替换才继续
+        public var conflict: Conflict?
+        public var intercepts: [RouteIntercept]?
     }
 
     /// 接通收信。replaceMX：用户已经同意替换原来的邮箱服务

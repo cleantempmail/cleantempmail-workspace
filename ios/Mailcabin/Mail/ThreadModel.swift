@@ -13,6 +13,7 @@ final class ThreadModel {
     private(set) var error: String?
     private(set) var offline = false
     var expanded: Set<String> = []
+    let gate = AIGate()
 
     enum Assist: Equatable { case working, text(String), failed(String) }
     private(set) var summary: Assist?

@@ -21,7 +21,7 @@ struct MessageCard: View {
                 MessageHeader(message: message, recipients: (message.to + message.cc).map { (model.detail?.named($0) ?? $0).display }, open: open) { if !alwaysOpen, model.visible.count > 1 { withAnimation(.snappy) { model.toggle(message.id) } } }
                 if open, !alwaysOpen {
                     MessageMenu(message: message, blocked: mail.isBlocked(message.sender.address), ownDomains: mail.domains.map(\.name), reply: reply,
-                                star: { on in Task { await model.setStar(on, message: message.id) } }, translate: { Task { await model.translate(message.id) } },
+                                star: { on in Task { await model.setStar(on, message: message.id) } }, translate: mail.hasAI ? { model.gate.run { await model.translate(message.id) } } : nil,
                                 block: block, unblock: { Task { await mail.unblock(message.sender.address.lowercased()) } }, makeRule: makeRule)
                 }
             }
@@ -265,7 +265,7 @@ private struct MessageMenu: View {
     let ownDomains: [String]
     let reply: (ReplyMode) -> Void
     let star: (Bool) -> Void
-    let translate: () -> Void
+    let translate: (() -> Void)?
     let block: (String) -> Void
     let unblock: () -> Void
     let makeRule: () -> Void
@@ -283,7 +283,7 @@ private struct MessageMenu: View {
             Divider()
             Button(message.starred ? "取消星标" : "加星标", systemImage: message.starred ? "star.slash" : "star") { star(!message.starred) }
             if !message.isSent {
-                Button("翻译", systemImage: "character.bubble", action: translate)
+                if let translate { Button("翻译", systemImage: "character.bubble", action: translate) }
                 Button("原始邮件", systemImage: "doc.plaintext") { Task { await openOriginal() } }
                 Divider()
                 Button("为这类邮件建规则…", systemImage: "wand.and.stars", action: makeRule)

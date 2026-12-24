@@ -38,7 +38,11 @@ account.put("/account/password", async (c) => {
   if (bad) return c.json({ error: bad }, 400);
   await setSetting(c.env, "admin_password", await hashPassword(next!));
   // 其他设备上用旧密码登录的会话一并退出
-  await c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(c.get("session").userId, c.get("session").id).run();
+  const me = c.get("session");
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM push_subs WHERE user_id = ? AND session_id IS NOT NULL AND session_id != ?").bind(me.userId, me.id),
+    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(me.userId, me.id),
+  ]);
   return c.json({ ok: true });
 });
 

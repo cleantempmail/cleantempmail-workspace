@@ -2,7 +2,11 @@
 
 用自己的域名收发邮件的原生客户端：用 Cloudflare 授权一次，手机就把本仓库的邮箱服务部署到用户自己的账户，然后开始收信。
 
-现在的功能：开通或连接已有的邮箱；收件箱、星标、稍后提醒、归档、标签、按域名和地址查看；搜索、筛选、左右滑、多选；网页格式正文和附件预览；回复、转发、附件、草稿、撤销发送、定时发送；AI 总结、翻译和起草回复；离线查看；新邮件通知；收信规则和屏蔽名单；面容 ID 锁；iPad 分栏。还没有的：模板管理、加域名（在网页版里操作）。
+现在的功能：开通或连接已有的邮箱；收件箱、星标、稍后提醒、归档、标签、按域名和地址查看；搜索、筛选、左右滑、多选；网页格式正文和附件预览；回复、转发、附件、草稿、撤销发送、定时发送；AI 总结、翻译和起草回复；离线查看；新邮件通知；收信规则、屏蔽名单和防垃圾；域名（添加、检查、修复、备用发信、移除）、地址备注和停用、团队成员、模板；拍照和扫描文件作附件；投递状态、存储和导出、系统状态、密码和安全、登录设备；扫码登录、成员用邮件登录；更新或整个移除应用开通的邮箱；内置演示邮箱；中文和英文界面；面容 ID 锁；iPad 分栏。
+
+只在网页版里有的：导入 mbox、添加通行密钥、更换 Cloudflare 令牌、快捷键。
+
+设备列表和扫码登录需要邮箱服务 1.3.0 以上，连着旧版本时应用里不显示。其他功能从 1.1.12 起都能用。
 
 收到的和自己发出的邮件分开显示：收件箱等文件夹只看收到的，「已发送」只看自己发的，删除也互不影响。服务端按会话返回，拆分在 `Sides.swift`。
 
@@ -52,15 +56,32 @@ node ios/dev/seed.mjs http://127.0.0.1:8788 example-mail.com
 ```bash
 npm run ios:test        # 手机端核心：单元测试 + 对着假 Cloudflare 走完整流程
 npm run relay:test      # 推送中转
+npm run ios:strings     # 英文界面有没有漏翻
 ```
+
+对着某个版本的邮箱服务检查兼容性：在本地跑起那个版本，设置 `MAILBOX_URL` 和 `MAILBOX_SESSION`（登录后的 `sid`），运行 `swift test --package-path ios/Packages/MailcabinCore --filter olderServer`。
+
+批量截图（只有 Debug 版支持，页面名见 `App/DebugScreens.swift`）：
+
+```bash
+ios/dev/screens.sh <模拟器UDID> /tmp/shots en dark settings domains members
+```
+
+## 中英文
+
+代码里直接写中文，英文在 `Mailcabin/en.lproj`（带数量的在 `.stringsdict`）。邮箱服务返回的说明也是中文，英文界面下用网页版的词典翻译（`App/ServerText.swift`）。核心包和通知扩展的文字也放在主应用里，用 `bundle: .app` 读取。
+
+## 演示邮箱
+
+欢迎页的「先看看演示」不需要账户和网络：`Demo.swift` 在手机里模拟邮箱服务的接口。给还没有域名的人看，也给应用商店审核用。
 
 ## 连接真实的 Cloudflare
 
 1. 在 Cloudflare 控制台「管理账户 → OAuth 客户端」创建一个客户端：
-   - 令牌认证方式：`none`（公开客户端，用 PKCE）
-   - 授权类型：`authorization_code`、`refresh_token`
-   - 回调地址：`com.cleantempmail.mailcabin:/oauth/cloudflare`
-   - 权限：和 `CloudflareScopes.swift` 里的一致
+   - 令牌认证方式：None (PKCE)，没有密钥
+   - Response Type：Code；Grant type：Authorization Code 和 Refresh Token
+   - 回调地址：`https://<推送中转的域名>/oauth/cloudflare`。Cloudflare 只接受 http(s) 地址，所以由中转跳回应用
+   - 权限：和 `CloudflareScopes.swift` 里的一致。控制台里 `workers-scripts.admin` 显示为 Workers → Admin，其余的 `write` 显示为 Edit；`offline_access` 选了 Refresh Token 会自动加上
 2. 复制 `Config/Local.example.xcconfig` 为 `Config/Local.xcconfig`，填上客户端 ID 和自己的开发者团队 ID。
 3. 新客户端默认是**私有**的，只有创建它的那个账户的成员能授权。要让任何人使用，需要验证网址的域名归属后改为公开；**公开以后不能改回，验证过的域名也不能再换**。
 

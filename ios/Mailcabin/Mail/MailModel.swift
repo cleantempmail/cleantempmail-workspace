@@ -12,6 +12,10 @@ final class MailModel {
     private(set) var identities: [MailIdentity] = []
     private(set) var rules: [MailRule] = []
     private(set) var blocked: [BlockedSender] = []
+    private(set) var addresses: [MailboxAddress] = []
+    private(set) var me: Me?
+    /// 从设置里点「查看邮件」：主界面看到后切过去
+    var destination: MailFolder?
     private(set) var list: ThreadListModel
     /// 草稿、定时发送有变化时加一，相应的列表据此刷新
     private(set) var draftsVersion = 0
@@ -34,18 +38,24 @@ final class MailModel {
 
     // MARK: 加载
 
-    private struct Sidebar: Codable, Sendable { var stats: MailStats; var labels: [MailLabel]; var identities: [MailIdentity] }
+    private struct Sidebar: Codable, Sendable { var stats: MailStats; var labels: [MailLabel]; var identities: [MailIdentity]; var addresses: [MailboxAddress]?; var me: Me? }
+
+    var isAdmin: Bool { me?.isAdmin ?? true }
+    /// 服务器没有配置 AI，或用户关掉了，就不显示相关按钮
+    var hasAI: Bool { me?.ai != false && !UserDefaults.standard.bool(forKey: "aiOff") }
 
     func start() async {
         if let saved: Sidebar = await app.cache.load(.sidebar, "sidebar") {
             stats = saved.stats
             labels = saved.labels
             identities = saved.identities
+            addresses = saved.addresses ?? []
+            me = saved.me
         }
         async let counts: Void = refreshStats()
         async let rest: Void = refreshDirectory()
         _ = await (counts, rest)
-        await app.cache.save(Sidebar(stats: stats, labels: labels, identities: identities), .sidebar, "sidebar")
+        await app.cache.save(Sidebar(stats: stats, labels: labels, identities: identities, addresses: addresses, me: me), .sidebar, "sidebar")
     }
 
     func refreshStats() async {
@@ -63,11 +73,27 @@ final class MailModel {
         async let identities = try? app.call { try await $0.identities() }
         async let rules = try? app.call { try await $0.rules() }
         async let blocked = try? app.call { try await $0.blocked() }
+        async let addresses: Void = refreshAddresses()
+        async let me = try? app.call { try await $0.me() }
+        if let me = await me, me.role != nil, me != self.me { self.me = me }
         if let labels = await labels, labels != self.labels { self.labels = labels }
         if let domains = await domains, domains != self.domains { self.domains = domains }
         if let identities = await identities, identities != self.identities { self.identities = identities }
         if let rules = await rules, rules != self.rules { self.rules = rules }
         if let blocked = await blocked, blocked != self.blocked { self.blocked = blocked }
+        await addresses
+    }
+
+    func refreshAddresses() async { if let fresh = try? await app.call({ try await $0.addresses() }), fresh != addresses { addresses = fresh } }
+    func refreshDomains() async { if let fresh = try? await app.call({ try await $0.domains() }), fresh != domains { domains = fresh } }
+
+    func info(_ address: String) -> MailboxAddress { addresses.first { $0.address == address } ?? MailboxAddress(address: address, domain: address.split(separator: "@").last.map(String.init) ?? "") }
+
+    func save(_ address: MailboxAddress) async throws {
+        let admin = isAdmin
+        try await app.call { try await $0.save(address, admin: admin) }
+        if let i = addresses.firstIndex(where: { $0.id == address.id }) { addresses[i] = address }
+        await refreshAddresses()
     }
 
     /// 应用开着时定时看一眼：有变化才刷新列表

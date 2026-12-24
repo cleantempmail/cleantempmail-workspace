@@ -15,7 +15,8 @@ export interface ProvisionResult {
   domain?: string;
   steps: Step[];
   // 域名已有第三方 MX（如 Google Workspace）时需要用户确认后才能继续
-  conflict?: { mx: { name: string; content: string; priority?: number }[] };
+  // catchAll：没有第三方 MX，但「所有地址」已经转发到别处或交给了别的程序
+  conflict?: { mx: { name: string; content: string; priority?: number }[]; catchAll?: string };
   // 优先于 catch-all 的其他路由规则（这些地址的邮件不会进入本应用）
   intercepts?: RouteIntercept[];
 }
@@ -104,13 +105,21 @@ export async function provisionDomain(
   // 1. 检查现有 MX 记录（有第三方邮件服务时先征得同意）
   const mx = await cf.dnsRecords(zoneId, "MX", domain);
   const foreign = mx.filter((r) => !isCfRoutingMx(r.content));
-  if (foreign.length && !opts.replaceMx) {
-    return {
-      ok: false,
-      domain,
-      steps: [{ step: "检查 MX 记录", ok: false, detail: "域名正在使用其他邮件服务" }],
-      conflict: { mx: foreign.map((r) => ({ name: r.name, content: r.content, priority: r.priority })) },
-    };
+  const worker = await workerName(env);
+  if (!opts.replaceMx) {
+    const all = await cf.get<{ enabled: boolean; actions?: { type: string; value?: string[] }[] }>(`/zones/${zoneId}/email/routing/rules/catch_all`).catch(() => null);
+    const other = all?.enabled ? all.actions?.find((a) => a.type !== "drop" && !a.value?.includes(worker)) : undefined;
+    if (foreign.length || other) {
+      return {
+        ok: false,
+        domain,
+        steps: [{ step: "检查 MX 记录", ok: false, detail: "域名正在使用其他邮件服务" }],
+        conflict: {
+          mx: foreign.map((r) => ({ name: r.name, content: r.content, priority: r.priority })),
+          ...(other ? { catchAll: other.value?.join("、") || other.type } : {}),
+        },
+      };
+    }
   }
 
   // 2. 开启 Email Routing。
@@ -154,7 +163,6 @@ export async function provisionDomain(
   steps.push({ step: "开启 Email Routing", ok: true });
 
   // 3. Catch-all → 本 Worker（先备份原有规则）
-  const worker = await workerName(env);
   try {
     const prev = await cf.get<{ actions: { type: string; value?: string[] }[]; matchers: unknown[]; enabled: boolean; name?: string }>(
       `/zones/${zoneId}/email/routing/rules/catch_all`,
@@ -569,10 +577,39 @@ export async function refreshPendingSending(env: Env): Promise<void> {
   for (const r of results) await refreshSendStatus(env, r.name).catch((e) => console.warn("refresh sending", r.name, e?.message));
 }
 
-// 从本应用移除域名：关闭 catch-all（不删除 MX，避免影响其他规则）
-export async function removeDomain(env: Env, cf: Cf | null, domain: string, opts: { releaseResend?: boolean } = {}): Promise<{ restored: boolean; resend?: string }> {
+// 原来的收信设置没能恢复：域名和备份都还留着，可以再试一次
+export class RestoreError extends Error {}
+
+// 接通时替换掉的 MX（例如 Google Workspace）放回去：先关闭 Email Routing，它会删掉自己的 MX，再写回备份。
+// 可以重复执行；用户已经自己换成别的邮箱服务时不去动它。返回恢复的条数
+async function restoreMail(env: Env, cf: Cf, zoneId: string, domain: string): Promise<number> {
+  const saved = await getSetting(env, `mx_backup:${zoneId}`);
+  if (!saved) return 0;
+  const records = JSON.parse(saved) as { name: string; content: string; priority?: number }[];
+  const manual = () => `原来的收信设置没能恢复，请稍后再试，或在 Cloudflare 的 DNS 里手动添加这些 MX 记录：${records.map((r) => `${r.content}（优先级 ${r.priority ?? 10}）`).join("、")}`;
+  const same = (a: { name: string; content: string }, b: { name: string; content: string }) => a.name === b.name && a.content.replace(/\.$/, "").toLowerCase() === b.content.replace(/\.$/, "").toLowerCase();
+  try {
+    const current = (await cf.dnsRecords(zoneId, "MX", domain)).filter((r) => !isCfRoutingMx(r.content));
+    // 有备份之外的 MX：用户后来自己换过了
+    if (current.some((r) => !records.some((b) => same(r, b)))) return 0;
+    await cf.del(`/zones/${zoneId}/email/routing/dns`).catch(async (e) => {
+      const on = await cf.get<{ enabled: boolean }>(`/zones/${zoneId}/email/routing`).catch(() => null);
+      if (on?.enabled !== false) throw e; // 已经关掉的不算失败
+    });
+    const missing = records.filter((r) => !current.some((c) => same(r, c)));
+    if (!(await restoreMx(cf, zoneId, missing))) throw new Error("restore mx");
+  } catch (e: any) {
+    console.error("restore mail", domain, e?.message);
+    throw new RestoreError(manual());
+  }
+  await setSetting(env, `mx_backup:${zoneId}`, null);
+  return records.length;
+}
+
+// 从本应用移除域名：catch-all 和 MX 都恢复成接通之前的样子。没有替换过 MX 的不动 MX，避免影响其他规则
+export async function removeDomain(env: Env, cf: Cf | null, domain: string, opts: { releaseResend?: boolean } = {}): Promise<{ restored: boolean; mx: number; resend?: string }> {
   const row = await env.DB.prepare("SELECT zone_id FROM domains WHERE name = ?").bind(domain).first<{ zone_id: string }>();
-  if (!row) return { restored: false };
+  if (!row) return { restored: false, mx: 0 };
   let resend: string | undefined;
   if (opts.releaseResend && (await resendKey(env))) {
     resend = await releaseResend(env, cf, domain).then(
@@ -581,6 +618,7 @@ export async function removeDomain(env: Env, cf: Cf | null, domain: string, opts
     );
   }
   let restored = false;
+  let mx = 0;
   if (cf) {
     // 恢复配置前的 catch-all 规则；没有备份就停用
     const backup = await getSetting(env, `catchall_backup:${row.zone_id}`);
@@ -596,9 +634,10 @@ export async function removeDomain(env: Env, cf: Cf | null, domain: string, opts
     } else {
       await cf.put(`/zones/${row.zone_id}/email/routing/rules/catch_all`, { enabled: false, matchers: [{ type: "all" }], actions: [{ type: "drop" }] });
     }
+    mx = await restoreMail(env, cf, row.zone_id, domain);
   }
   await env.DB.prepare("DELETE FROM domains WHERE name = ?").bind(domain).run();
-  return { restored, resend };
+  return { restored, mx, resend };
 }
 
 // ---------- 域名健康检查 ----------

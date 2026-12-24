@@ -1,0 +1,50 @@
+// 已登录的设备和扫码登录：每个人（管理员和成员）只能看到、移除自己的
+import { Hono } from "hono";
+import type { AppEnv } from "../env";
+import { now, randomId, sha256hex } from "../util";
+
+export const devices = new Hono<AppEnv>();
+
+const PAIR_TTL = 120;
+
+devices.get("/devices", async (c) => {
+  const s = c.get("session");
+  const { results } = await c.env.DB.prepare(
+    `SELECT s.id, s.device, s.created_at, s.last_seen_at, EXISTS (SELECT 1 FROM push_subs p WHERE p.session_id = s.id) AS push
+     FROM sessions s WHERE s.user_id = ? AND s.expires_at > ? ORDER BY COALESCE(s.last_seen_at, s.created_at) DESC LIMIT 100`,
+  ).bind(s.userId, now()).all<{ id: string; device: string | null; created_at: number; last_seen_at: number | null; push: number }>();
+  // id 是会话编号的哈希，不能拿来登录
+  return c.json(results.map((r) => ({ ...r, push: Boolean(r.push), current: r.id === s.id })));
+});
+
+// 移除：立即退出，那台设备也不再收到通知
+devices.delete("/devices/:id", async (c) => {
+  const id = c.req.param("id");
+  const user = c.get("session").userId;
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM push_subs WHERE session_id = ? AND user_id = ?").bind(id, user),
+    c.env.DB.prepare("DELETE FROM sessions WHERE id = ? AND user_id = ?").bind(id, user),
+  ]);
+  return c.json({ ok: true });
+});
+
+devices.post("/devices/revoke-others", async (c) => {
+  const s = c.get("session");
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM push_subs WHERE user_id = ? AND session_id IS NOT NULL AND session_id != ?").bind(s.userId, s.id),
+    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(s.userId, s.id),
+  ]);
+  return c.json({ ok: true });
+});
+
+// 生成扫码登录的一次性代码。同一个人再次生成时，之前没用的作废
+devices.post("/pair", async (c) => {
+  const s = c.get("session");
+  const code = randomId(32);
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM pairings WHERE user_id = ? OR expires_at < ?").bind(s.userId, now()),
+    c.env.DB.prepare("INSERT INTO pairings (hash, user_id, email, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256hex(code), s.userId, s.email, now() + PAIR_TTL),
+  ]);
+  const origin = new URL(c.req.url).origin;
+  return c.json({ url: `mailcabin://pair?u=${encodeURIComponent(origin)}&c=${code}`, expiresIn: PAIR_TTL });
+});

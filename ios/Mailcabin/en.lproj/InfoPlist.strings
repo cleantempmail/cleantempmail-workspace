@@ -1,0 +1,2 @@
+"NSFaceIDUsageDescription" = "Use Face ID to confirm it's you when opening the app";
+"NSCameraUsageDescription" = "Scan the sign-in QR code, or take photos and scan documents to attach";

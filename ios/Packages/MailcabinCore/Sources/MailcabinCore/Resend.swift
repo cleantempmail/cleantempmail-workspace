@@ -26,7 +26,7 @@ public struct ResendConnector: Sendable {
         let body = try JSONEncoder().encode(Body(redirect_uris: [redirectURI], scope: Self.scopes.joined(separator: " ")))
         let (data, response) = try await http.send(URLRequest("POST", services.resend.appending(path: "oauth/register"), headers: ["Content-Type": "application/json"], body: body))
         guard response.statusCode < 300, let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
-            throw OAuthError.server("Resend 暂时不能授权（\(response.statusCode)）")
+            throw OAuthError.server(String(localized: "Resend 暂时不能授权（\(response.statusCode)）", bundle: .app))
         }
         return reply.client_id
     }
@@ -50,7 +50,7 @@ public struct ResendConnector: Sendable {
     ) async throws -> Outcome {
         let result = try await mailbox.connectResend(domain: domain, resend: resend.accessToken(), cloudflare: cloudflare)
         guard result.ok else {
-            throw MailboxError(status: 400, message: result.steps.first { !$0.ok }?.detail ?? "没能连接 Resend", code: nil)
+            throw MailboxError(status: 400, message: result.steps.first { !$0.ok }?.detail ?? String(localized: "没能连接 Resend", bundle: .app), code: nil)
         }
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
@@ -60,7 +60,7 @@ public struct ResendConnector: Sendable {
             try await mailbox.refreshSending(domain: domain, resend: resend.accessToken())
             status = try await mailbox.domains().first { $0.name == domain }?.send_status ?? status
         }
-        if status == "error" { throw MailboxError(status: 400, message: "Resend 没能验证这个域名，请重新连接一次。", code: nil) }
+        if status == "error" { throw MailboxError(status: 400, message: String(localized: "Resend 没能验证这个域名，请重新连接一次。", bundle: .app), code: nil) }
         return status == "active" ? .ready : .stillVerifying
     }
 }

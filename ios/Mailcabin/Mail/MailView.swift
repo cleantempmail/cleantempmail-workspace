@@ -34,6 +34,15 @@ struct MailView: View {
             openThread = nil
             mail.open(folder)
         }
+        .onChange(of: mail.destination) { _, target in
+            guard let target else { return }
+            mail.destination = nil
+            showingSettings = false
+            folder = target
+            openThread = nil
+            mail.open(target)
+            column = .content
+        }
         .task { await mail.start() }
         .onChange(of: mail.app.pushCount) { Task { await mail.poll(force: true) } }
         // 点了通知：回到收件箱并打开那个会话

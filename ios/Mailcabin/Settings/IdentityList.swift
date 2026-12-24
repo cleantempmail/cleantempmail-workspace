@@ -13,7 +13,7 @@ struct IdentityList: View {
                     Button { editing = identity } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(Self.title(identity.address)).foregroundStyle(Color.primary)
-                            Text(summary(identity)).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            Text(summary(identity)).font(.footnote).foregroundStyle(Color.secondary).lineLimit(1)
                         }
                     }
                 }

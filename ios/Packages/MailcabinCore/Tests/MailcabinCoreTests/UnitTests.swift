@@ -257,3 +257,81 @@ private func message(_ json: String) throws -> MailMessage { try JSONDecoder().d
     let json = try JSONSerialization.data(withJSONObject: ["thread_id": "t", "snippet": raw])
     #expect(try JSONDecoder().decode(MailThread.self, from: json).plainSnippet == want)
 }
+
+@Suite("演示邮箱") struct DemoTests {
+    let http = DemoTransport(chinese: true)
+    var mailbox: MailboxClient { MailboxClient(url: DemoTransport.url, session: "demo", http: http) }
+
+    @Test("每个页面用到的接口都有内容") func screens() async throws {
+        #expect(try await mailbox.threads().threads.count >= 4)
+        #expect(try await mailbox.stats().unread > 0)
+        for folder in [MailFolder.sent, .archive, .spam, .starred, .label("label-work"), .address("hello@example.com")] { #expect(try await !mailbox.threads(folder).threads.isEmpty, "\(folder)") }
+        #expect(try await mailbox.threads(search: "报价").threads.map(\.id) == ["quote"])
+        #expect(try await [mailbox.labels().count, mailbox.rules().count, mailbox.templates().count, mailbox.members().count] == [2, 1, 1, 1])
+        #expect(try await [mailbox.addresses().count, mailbox.domains().count, mailbox.identities().count, mailbox.blocked().count, mailbox.drafts().count, mailbox.scheduled().count] == [6, 1, 1, 0, 0, 0])
+        #expect(try await mailbox.me().hasDevices)
+        #expect(try await [mailbox.devices().count, mailbox.zones().count, mailbox.health(domain: "example.com").count] == [1, 1, 3])
+        _ = try await (mailbox.settings(), mailbox.storage(), mailbox.systemStatus(), mailbox.systemAlerts(), mailbox.security(), mailbox.suppressions(), mailbox.exportPage(0), mailbox.poll(since: .now))
+    }
+
+    @Test("看信、回信、删信和撤销都能走通，邮件不会真的发出") func flow() async throws {
+        let thread = try await mailbox.thread("quote")
+        let last = try #require(thread.messages.last)
+        #expect(thread.messages.count == 3 && last.sender.name == "李雯")
+        #expect(try await mailbox.threads().threads.first { $0.id == "quote" }?.isUnread == false)
+        #expect(try await mailbox.attachment(message: thread.messages[0].id, index: 0).starts(with: Data("%PDF".utf8)))
+        let mail = OutgoingMail(from: "hello@example.com", to: ["wen@studio.example"], subject: "Re", html: "<p>好</p>", text: "好", replyToId: last.id)
+        try await mailbox.save(mail, draft: "d1")
+        #expect(try await mailbox.drafts().first?.mail == mail)
+        let held = try #require(try await mailbox.send(mail, draft: "d1", hold: 5).held)
+        #expect(try await mailbox.sendHeld(held).warning?.contains("没有真的发出") == true)
+        #expect(try await [mailbox.thread("quote").messages.count, mailbox.drafts().count] == [4, 0])
+        let removed = try await mailbox.trash(thread: "quote", side: .received)
+        #expect(removed.count == 2)
+        #expect(try await mailbox.threads(.sent).threads.contains { $0.id == "quote" })
+        try await mailbox.restore(messages: removed)
+        try await mailbox.act(.snooze, on: ["order"], until: .now.addingTimeInterval(3600))
+        #expect(try await mailbox.stats().snoozed == 1)
+        #expect(try await !mailbox.threads().threads.contains { $0.id == "order" })
+        await #expect(throws: MailboxError.self) { try await mailbox.newPairing() }
+    }
+}
+
+@Test("登录二维码和登录链接：别的网址、缺内容的一律不认") func loginCodes() {
+    let code = String(repeating: "0f", count: 32)
+    #expect(PairingCode("mailcabin://pair?u=https%3A%2F%2Fmail.example.com&c=\(code)")?.server.absoluteString == "https://mail.example.com")
+    for bad in ["https://pair?u=https://a.com&c=\(code)", "mailcabin://pair?u=https://a.com&c=123", "mailcabin://pair?c=\(code)", "mailcabin://other?u=https://a.com&c=\(code)"] { #expect(PairingCode(bad) == nil, "\(bad)") }
+    #expect(MailboxClient.loginLink(from: "https://mail.example.com/auth/magic/\(code)")?.server.host() == "mail.example.com")
+    #expect(MailboxClient.loginLink(from: "https://mail.example.com/") == nil)
+}
+
+private let otherServer = ProcessInfo.processInfo.environment["MAILBOX_URL"].flatMap(URL.init(string:))
+
+/// 对着任意一个版本的邮箱服务检查：每个页面读取数据的接口都能解析。
+/// 用户自己部署的邮箱可能很久不更新：MAILBOX_URL=http://127.0.0.1:8796 MAILBOX_SESSION=… swift test --filter olderServer
+@Test("旧版本的邮箱：各个页面照样能打开，没有的功能认得出来", .enabled(if: otherServer != nil)) func olderServer() async throws {
+    let url = try #require(otherServer)
+    let http = URLSessionTransport()
+    let mailbox = MailboxClient(url: url, session: ProcessInfo.processInfo.environment["MAILBOX_SESSION"], http: http)
+    #expect(await MailboxClient.discover(url.absoluteString, http: http) != nil)
+    let me = try await mailbox.me()
+    #expect(me.isAdmin)
+    if me.version == nil {
+        #expect(!me.hasDevices)
+        await #expect(throws: MailboxError.self) { try await mailbox.devices() }
+    }
+    _ = try await (mailbox.threads(), mailbox.stats(), mailbox.poll(since: .now), mailbox.labels(), mailbox.domains(), mailbox.identities(), mailbox.rules(), mailbox.blocked())
+    _ = try await (mailbox.templates(), mailbox.addresses(), mailbox.members(), mailbox.settings(), mailbox.storage(), mailbox.exportSummary(), mailbox.systemStatus(), mailbox.systemAlerts(), mailbox.security())
+    // 写操作：模板、地址备注、成员、信任的发件人
+    let template = MailTemplate(name: "旧版本", html: "<p>1</p>")
+    try await mailbox.save(template)
+    #expect(try await mailbox.templates().contains { $0.id == template.id })
+    try await mailbox.deleteTemplate(template.id)
+    try await mailbox.save(MailboxAddress(address: "old@example.com", domain: "example.com", note: "备注"), admin: true)
+    #expect(try await mailbox.addresses().first { $0.address == "old@example.com" }?.note == "备注")
+    let member = MailMember(email: "old@partner.test", scope: .init(all: true))
+    try await mailbox.save(member)
+    try await mailbox.deleteMember(member.id)
+    try await mailbox.change(.trust("old@partner.test"))
+    try await mailbox.change(.untrust("old@partner.test"))
+}

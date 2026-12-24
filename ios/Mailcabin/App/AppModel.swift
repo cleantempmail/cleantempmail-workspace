@@ -11,6 +11,9 @@ typealias Authenticate = @MainActor (_ url: URL, _ scheme: String) async throws 
 final class AppModel {
     let config: AppConfig
     @ObservationIgnored let http: any HTTPTransport = URLSessionTransport()
+    /// 演示邮箱：每次进入都从头开始
+    @ObservationIgnored private lazy var demo = DemoTransport(chinese: Self.inChinese)
+    @ObservationIgnored private var cloudflare: OAuthSession?
     @ObservationIgnored let store = SharedStore()
     @ObservationIgnored let cache = MailCache()
     @ObservationIgnored private let cloudflareItem = KeychainItem<OAuthTokens>(service: "mailcabin", account: "cloudflare")
@@ -27,7 +30,11 @@ final class AppModel {
         self.config = config
         forgetPreviousInstall()
         account = store.mailbox.load()
+        MailboxClient.device = "\(UIDevice.current.model); \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
     }
+
+    /// 界面用的是中文还是英文
+    nonisolated static var inChinese: Bool { Bundle.main.preferredLocalizations.first?.hasPrefix("zh") ?? true }
 
     /// 删除应用时 iOS 不会清除钥匙串。重装后第一次打开先清掉旧的登录，和用户以为的「删了就退出了」一致。
     /// 手机重启后还没解锁时读不到设置，这时不能误判成刚安装
@@ -54,24 +61,57 @@ final class AppModel {
         if (error as? MailboxError)?.needsLogin == true { loginExpired = true }
     }
 
-    /// 用网址和管理员密码连接已有的邮箱
+    /// 用网址（或这个邮箱里的任意地址）和管理员密码连接已有的邮箱
     func connectExisting(address: String, password: String) async throws {
-        guard let url = MailboxClient.address(from: address) else {
-            throw MailboxError(status: 400, message: "网址不对。请填网页版邮箱的地址，例如 mail.example.com。", code: nil)
-        }
-        let session = try await MailboxClient(url: url, session: nil, http: http).login(password: password)
+        let url = try await findServer(address)
+        try await enter(url, session: MailboxClient(url: url, session: nil, http: http).login(password: password))
+    }
+
+    /// 扫码登录：二维码是另一台已登录的设备上生成的
+    func connect(_ pairing: PairingCode) async throws {
+        let login = try await MailboxClient(url: pairing.server, session: nil, http: http).login(pairing: pairing.code)
+        try await enter(pairing.server, session: login.session, email: login.email)
+    }
+
+    /// 成员：登录邮件里的链接
+    func connect(link: (server: URL, token: String)) async throws {
+        try await enter(link.server, session: MailboxClient(url: link.server, session: nil, http: http).login(link: link.token))
+    }
+
+    func sendLoginLink(address: String, email: String) async throws {
+        try await MailboxClient(url: findServer(address.isEmpty ? email : address), session: nil, http: http).sendLoginLink(to: email)
+    }
+
+    private func findServer(_ address: String) async throws -> URL {
+        if let url = await MailboxClient.discover(address, http: http) { return url }
+        throw MailboxError(status: 400, message: String(localized: "没有找到你的邮箱。请填平时打开网页版邮箱的网址，例如 mail.example.com。"), code: nil)
+    }
+
+    func enterDemo() {
+        demo = DemoTransport(chinese: Self.inChinese)
+        connect(DemoTransport.account)
+    }
+    var isDemo: Bool { account?.isDemo == true }
+
+    private func enter(_ url: URL, session: String, email: String? = nil) async throws {
         let domains = try await MailboxClient(url: url, session: session, http: http).domains()
         // 默认用能发信的域名。自己部署的邮箱怎么发信由网页版设置，这里不判断限制，发不出去时服务端会说明原因
         let domain = domains.first { $0.send_provider != "none" } ?? domains.first
-        connect(MailboxAccount(deployment: .existing(url), domain: domain?.name, canSendToAnyone: true, session: session))
+        connect(MailboxAccount(deployment: .existing(url), domain: domain?.name, email: email, canSendToAnyone: true, session: session))
     }
 
     /// 请求放在独立的任务里：SwiftUI 重画或切换页面时会取消视图的任务，
     /// 请求跟着断掉的话，页面回来后不会重新加载，就一直转圈
     func call<T: Sendable>(_ body: @escaping @Sendable (MailboxClient) async throws -> T) async throws -> T {
         guard let account else { throw OAuthError.expired }
-        let http = http
+        let http: any HTTPTransport = account.isDemo ? demo : http
         return try await Task { try await account.withClient(http, body) }.value
+    }
+
+    /// 管理域名要用 Cloudflare 授权：手机里有就带上，没有时由邮箱用它自己保存的令牌
+    func manage<T: Sendable>(_ body: @escaping @Sendable (MailboxClient) async throws -> T) async throws -> T {
+        let token = try? await cloudflareSession()?.accessToken()
+        return try await call { try await body($0.authorizing(cloudflare: token)) }
     }
 
     /// 进收件箱时域名还没生效：继续查，生效后去掉提示
@@ -88,20 +128,26 @@ final class AppModel {
         // 没网时上面的取消登记会失败：让推送标识失效，邮箱下次推送会发现并自己删掉登记
         UIApplication.shared.unregisterForRemoteNotifications()
         MailNotifications.clearAll()
-        store.mailbox.delete()
         let session = cloudflareSession()
+        forget()
+        await cache.clear()
+        await session?.revoke()
+    }
+
+    private func forget() {
+        store.mailbox.delete()
         cloudflareItem.delete()
+        cloudflare = nil
         account = nil
         loginExpired = false
         waitingForDomain = false
-        await cache.clear()
-        await session?.revoke()
     }
 
     // MARK: 授权
 
     func cloudflareSession() -> OAuthSession? {
-        cloudflareItem.load().map { makeSession($0) }
+        if cloudflare == nil { cloudflare = cloudflareItem.load().map { makeSession($0) } }
+        return cloudflare
     }
 
     private func makeSession(_ tokens: OAuthTokens) -> OAuthSession {
@@ -111,7 +157,53 @@ final class AppModel {
     func authorizeCloudflare(_ authenticate: Authenticate) async throws -> OAuthSession {
         let tokens = try await authorize(config.cloudflare, authenticate)
         cloudflareItem.save(tokens)
-        return makeSession(tokens)
+        let session = makeSession(tokens)
+        cloudflare = session
+        return session
+    }
+
+    // MARK: 应用自己开通的邮箱：更新和移除
+
+    private func deployer(_ authenticate: Authenticate) async throws -> Deployer {
+        var session = cloudflareSession()
+        if (try? await session?.accessToken()) == nil { session = try await authorizeCloudflare(authenticate) }
+        guard let session, let directory = Bundle.main.url(forResource: "Server", withExtension: nil) else { throw CocoaError(.fileNoSuchFile) }
+        let api = CloudflareAPI(base: config.services.cloudflareAPI, http: http) { try await session.accessToken() }
+        return Deployer(api: api, services: config.services, http: http, server: try ServerBundle(directory: directory))
+    }
+
+    /// 应用里自带的邮箱服务版本
+    var bundledVersion: String? {
+        Bundle.main.url(forResource: "Server", withExtension: nil).flatMap { try? ServerBundle(directory: $0).manifest.version }
+    }
+    var serviceNeedsUpdate: Bool {
+        guard let deployment = account?.deployment, deployment.isManaged, let bundledVersion else { return false }
+        return deployment.version.compare(bundledVersion, options: .numeric) == .orderedAscending
+    }
+
+    func updateService(_ authenticate: Authenticate) async throws {
+        guard var account, account.deployment.isManaged else { return }
+        let deployer = try await deployer(authenticate)
+        let id = account.deployment.accountID
+        account.deployment = try await Task { try await deployer.deploy(account: id) }.value
+        store.mailbox.save(account)
+        self.account = account
+    }
+
+    /// 从 Cloudflare 账户里删掉整个邮箱，然后回到欢迎页
+    func removeService(_ authenticate: Authenticate, progress: @escaping @Sendable (Deployer.RemovalStage) -> Void) async throws {
+        guard let account, account.deployment.isManaged else { return }
+        let deployer = try await deployer(authenticate)
+        let token = try await cloudflareSession()?.accessToken()
+        let mailbox = MailboxClient(url: account.deployment.url, session: account.session, http: http).authorizing(cloudflare: token)
+        try await Task { try await deployer.remove(account.deployment, mailbox: mailbox, progress: progress) }.value
+        UIApplication.shared.unregisterForRemoteNotifications()
+        MailNotifications.clearAll()
+        pushEndpoint = nil
+        let session = cloudflareSession()
+        forget()
+        await cache.clear()
+        await session?.revoke()
     }
 
     private func authorize(_ provider: OAuthProvider, _ authenticate: Authenticate) async throws -> OAuthTokens {
@@ -165,8 +257,11 @@ final class AppModel {
     private(set) var pushPromptDismissed = UserDefaults.standard.bool(forKey: "pushPromptDismissed") {
         didSet { UserDefaults.standard.set(pushPromptDismissed, forKey: "pushPromptDismissed") }
     }
-    var suggestsPush: Bool { config.pushRelay != nil && pushEndpoint == nil && !pushPromptDismissed }
+    var suggestsPush: Bool { config.pushRelay != nil && !isDemo && pushEndpoint == nil && !pushPromptDismissed }
     func dismissPushPrompt() { pushPromptDismissed = true }
+
+    /// 扫到（或在相机里点开）的登录二维码，等用户确认
+    var pairing: PairingCode?
 
     /// 点了通知：主界面看到后打开这个会话
     var pendingThread: String?
@@ -217,7 +312,7 @@ final class AppModel {
         defer { pushWorking = false }
         guard account != nil else { return }
         guard let base = config.pushRelay else {
-            pushError = "这个版本还没有配置推送服务。"
+            pushError = String(localized: "这个版本还没有配置推送服务。")
             return
         }
         #if DEBUG

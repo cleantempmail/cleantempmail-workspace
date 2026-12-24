@@ -5,7 +5,8 @@ public enum CloudflareScopes {
         "offline_access", // 过期后自动换新，不用反复授权
         "user-details.read", // 认出是谁
         "account-settings.read", // 列出账户
-        "workers-scripts.write", // 上传邮箱服务、定时任务、网址
+        "workers-scripts.admin", // 新建和更新邮箱服务（2026-09 起新建要 Admin，旧的 workers-scripts.write 不够）
+        "workers-routes.write", // 给邮箱配自己域名下的网址
         "d1.write", // 数据库
         "workers-kv-storage.write", // 免绑卡存储里的大附件
         "workers-r2.write", // 开通了 R2 时存邮件原文

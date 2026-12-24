@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import MailcabinCore
@@ -32,14 +33,17 @@ struct Fake {
     func authorize(_ provider: OAuthProvider) async throws -> OAuthSession {
         let client = OAuthClient(provider: provider, http: http)
         let request = client.newRequest()
-        let callback = try await Redirect.location(of: request.url.appending(queryItems: [.init(name: "auto", value: "1")]))
+        var callback = try await Redirect.location(of: request.url.appending(queryItems: [.init(name: "auto", value: "1")]))
+        // Cloudflare：先到中转，再跳回应用
+        if callback.scheme != provider.callbackScheme { callback = try await Redirect.location(of: callback) }
+        #expect(callback.scheme == provider.callbackScheme)
         return OAuthSession(client: client, tokens: try await client.finish(request, callback: callback))
     }
 
     func cloudflare(scopes: [String] = CloudflareScopes.all) async throws -> OAuthSession {
         try await authorize(OAuthProvider(
             name: "Cloudflare", authorize: services.cloudflareAuthorize, token: services.cloudflareToken, revoke: services.cloudflareRevoke,
-            clientID: "dev-client", redirectURI: "com.cleantempmail.mailcabin:/oauth/cloudflare", scopes: scopes
+            clientID: "dev-client", redirectURI: origin.appending(path: "relay/oauth/cloudflare").absoluteString, callbackScheme: "com.cleantempmail.mailcabin", scopes: scopes
         ))
     }
 
@@ -142,7 +146,7 @@ struct FakeCloudflareTests {
     }
 
     @Test("少给一项权限：停下来说明要重新授权，不会装出部署成功的样子") func missingScope() async throws {
-        for scope in ["d1.write", "workers-scripts.write", "workers-kv-storage.write"] {
+        for scope in ["d1.write", "workers-scripts.admin", "workers-kv-storage.write"] {
             try await fake.control("__reset")
             let session = try await fake.cloudflare(scopes: CloudflareScopes.all.filter { $0 != scope })
             let api = fake.api(session)
@@ -473,6 +477,156 @@ struct FakeCloudflareTests {
         #expect(try await box.blocked().isEmpty)
         try await fake.control("__deliver", ["from": "any@spam.test", "subject": "解除后"])
         #expect(try await box.threads().threads.contains { $0.subject == "解除后" })
+    }
+
+    @Test("管理域名：列出、检查、修复、再加一个、移除后恢复原来的收信设置") func manageDomains() async throws {
+        try await fake.control("__reset")
+        let ready = try await open()
+        let token = try await ready.session.accessToken()
+        // 没带手机里的授权时说明原因，不会当成登录失效
+        await #expect { try await ready.mailbox.zones() } throws: { ($0 as? MailboxError)?.code == "reauth" && ($0 as? MailboxError)?.needsLogin == false }
+        let mailbox = ready.mailbox.authorizing(cloudflare: token)
+        #expect(try await mailbox.zones().filter(\.configured).map(\.name) == ["example-mail.com"])
+
+        let before = try await mailbox.health(domain: "example-mail.com")
+        #expect(before.first { $0.key == "catchall" }?.ok == true)
+        #expect(before.contains { $0.key == "dmarc" && !$0.ok && $0.fixable == true })
+        #expect(try await mailbox.fix(domain: "example-mail.com").first { $0.key == "dmarc" }?.ok == true)
+
+        // 正在用别的邮箱服务：先说明，同意后才替换
+        let busy = try await mailbox.addDomain(zone: "z2", replaceMX: false)
+        #expect(!busy.ok && busy.conflict?.mx.map(\.content) == ["aspmx.l.google.com"])
+        #expect(try await mailbox.addDomain(zone: "z2", replaceMX: true).ok)
+        func busyMX() async throws -> [String] {
+            let zone = (try await fake.control("__state")["zones"] as? [[String: Any]])?.first { $0["name"] as? String == "busy.example" }
+            return (zone?["dns"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "MX" }.compactMap { $0["content"] as? String }
+        }
+        #expect(try await busyMX().allSatisfy { $0.hasSuffix("mx.cloudflare.net") })
+        try await mailbox.removeDomain("busy.example", releaseResend: false)
+        #expect(try await busyMX() == ["aspmx.l.google.com"], "移除后放回原来的邮箱服务")
+        #expect(try await mailbox.addDomain(zone: "z2", replaceMX: true).ok, "之后还能再加回来")
+        // 原来的「所有地址」交给另一个程序：也要先问，移除后还回去
+        #expect(try await mailbox.addDomain(zone: "z3", replaceMX: false).conflict?.destinations == ["other-worker"])
+        #expect(try await mailbox.addDomain(zone: "z3", replaceMX: true).ok)
+        #expect(try await mailbox.domains().count == 3)
+        try await mailbox.removeDomain("taken.example", releaseResend: false)
+        #expect(try await mailbox.domains().map(\.name).sorted() == ["busy.example", "example-mail.com"])
+        let zones = try #require(try await fake.control("__state")["zones"] as? [[String: Any]])
+        let rule = zones.first { $0["name"] as? String == "taken.example" }?["catchAll"] as? [String: Any]
+        #expect((rule?["actions"] as? [[String: Any]])?.first?["value"] as? [String] == ["other-worker"])
+    }
+
+    @Test("地址备注、停用；模板；成员和邀请；防垃圾设置；存储、导出和系统状态") func manageMailbox() async throws {
+        try await fake.control("__reset")
+        let ready = try await open()
+        let mailbox = ready.mailbox
+        try await fake.control("__deliver", ["to": "shop@example-mail.com", "subject": "订单"])
+        var address = try #require(try await mailbox.addresses().first { $0.address == "shop@example-mail.com" })
+        #expect(address.total == 1 && !address.blocked)
+        (address.note, address.color, address.muted, address.blocked) = ("网店", "#2f6bff", true, true)
+        try await mailbox.save(address, admin: true)
+        let saved = try #require(try await mailbox.addresses().first { $0.id == address.id })
+        #expect(saved.note == "网店" && saved.color == "#2f6bff" && saved.muted && saved.blocked)
+        address.note = nil
+        address.blocked = false
+        try await mailbox.save(address, admin: true)
+        #expect(try await mailbox.addresses().first { $0.id == address.id }?.note == nil, "备注可以清空")
+
+        var template = MailTemplate(name: "收到", subject: "回复", html: "<p>已收到</p>")
+        try await mailbox.save(template)
+        template.name = "收到了"
+        try await mailbox.save(template)
+        #expect(try await mailbox.templates() == [template])
+        try await mailbox.deleteTemplate(template.id)
+        #expect(try await mailbox.templates().isEmpty)
+
+        var member = MailMember(email: "li@partner.test", name: "小李", scope: .init(addresses: ["shop@example-mail.com"]))
+        try await mailbox.save(member)
+        member.disabled = true
+        try await mailbox.save(member)
+        let members = try await mailbox.members()
+        #expect(members.count == 1 && members[0].disabled && members[0].scope == member.scope)
+        await #expect(throws: MailboxError.self) { try await mailbox.save(MailMember(email: "li2@partner.test")) }
+        try await mailbox.deleteMember(member.id)
+
+        try await mailbox.change(.spamScore("5"))
+        try await mailbox.change(.trust("news@digest.test"))
+        try await mailbox.change(.aiSpam(true))
+        var settings = try await mailbox.settings()
+        #expect(settings.spamScore == "5" && settings.trustedSenders == ["news@digest.test"] && settings.aiSpam == true)
+        try await mailbox.change(.untrust("news@digest.test"))
+        try await mailbox.change(.spamScore(nil))
+        settings = try await mailbox.settings()
+        #expect(settings.spamScore == "" && settings.trustedSenders.isEmpty)
+
+        let storage = try await mailbox.storage()
+        #expect(storage.mode == "lite" && storage.domains.first?.n == 1 && storage.lite != nil)
+        #expect(try await mailbox.exportSummary().total == 1)
+        #expect(String(decoding: try await mailbox.exportPage(0), as: UTF8.self).hasPrefix("From "))
+        let status = try await mailbox.systemStatus()
+        #expect(!status.version.version.isEmpty && status.limits.d1RowsRead == 5_000_000)
+        try await mailbox.clearEvents()
+        let security = try await mailbox.security()
+        #expect(!security.hasPassword && !security.cfToken)
+        try await mailbox.setPassword(current: "", next: "a-long-password")
+        #expect(try await mailbox.security().hasPassword)
+    }
+
+    @Test("扫码登录另一台手机；设备列表里移除后立即退出；粘贴成员的登录链接") func devices() async throws {
+        try await fake.control("__reset")
+        let ready = try await open()
+        #expect(try await ready.mailbox.me().hasDevices)
+        let text = try await ready.mailbox.newPairing().url
+        let pairing = try #require(PairingCode(text))
+        #expect(pairing.server.host() == ready.deployment.url.host() && pairing.server.port == ready.deployment.url.port)
+        let anonymous = MailboxClient(url: pairing.server, session: nil, http: fake.http)
+        let login = try await anonymous.login(pairing: pairing.code)
+        #expect(login.email == "owner@example-mail.com")
+        await #expect(throws: MailboxError.self, "二维码只能用一次") { try await anonymous.login(pairing: pairing.code) }
+
+        let second = MailboxClient(url: ready.deployment.url, session: login.session, http: fake.http)
+        let list = try await second.devices()
+        #expect(list.count == 2 && list.count(where: \.current) == 1)
+        try await second.removeDevice(try #require(list.first { !$0.current }).id)
+        await #expect { try await ready.mailbox.threads() } throws: { ($0 as? MailboxError)?.needsLogin == true }
+
+        // 成员：把登录邮件里的链接粘贴进来
+        let member = MailMember(email: "li@partner.test", scope: .init(all: true))
+        try await second.save(member)
+        let token = String(repeating: "ab", count: 32)
+        let hash = SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+        try await fake.control("__sql", text: "INSERT INTO login_tokens (hash, member_id, expires_at) VALUES ('\(hash)', '\(member.id)', 9999999999)")
+        let link = try #require(MailboxClient.loginLink(from: "点击登录：\(ready.deployment.url)/auth/magic/\(token) 谢谢"))
+        let session = try await MailboxClient(url: link.server, session: nil, http: fake.http).login(link: link.token)
+        let me = try await MailboxClient(url: link.server, session: session, http: fake.http).me()
+        #expect(!me.isAdmin && me.email == "li@partner.test")
+        await #expect(throws: MailboxError.self, "链接只能用一次") { try await MailboxClient(url: link.server, session: nil, http: fake.http).login(link: link.token) }
+
+        #expect(await MailboxClient.discover(ready.deployment.url.absoluteString, http: fake.http)?.port == ready.deployment.url.port)
+        #expect(await MailboxClient.discover("127.0.0.1:1", http: fake.http) == nil)
+    }
+
+    @Test("从 Cloudflare 移除：应用建的全部删掉，域名恢复，中断后可以接着删", arguments: [false, true]) func removal(r2: Bool) async throws {
+        try await fake.control("__reset")
+        try await fake.control("__set", json: ["r2": r2])
+        let ready = try await open(zone: "taken.example", replaceMX: true)
+        let api = fake.api(ready.session)
+        _ = await DomainInspector(api: api, services: fake.services, http: fake.http).attachAddress(zone: ready.zone, deployment: ready.deployment)
+        try await fake.control("__deliver", ["to": "a@taken.example"])
+        let mailbox = ready.mailbox.authorizing(cloudflare: try await ready.session.accessToken())
+        let deployer = try fake.deployer(api)
+        // 删到一半断掉（接口连续失败）
+        try await fake.control("__set", json: ["fail": ["DELETE /accounts/\(ready.deployment.accountID)/workers/scripts": 3]])
+        await #expect(throws: CloudflareError.self) { try await deployer.remove(ready.deployment, mailbox: mailbox) }
+        try await deployer.remove(ready.deployment, mailbox: mailbox)
+        let state = try await fake.control("__state")
+        #expect((state["d1"] as? [Any])?.isEmpty == true && (state["kv"] as? [Any])?.isEmpty == true && (state["buckets"] as? [Any])?.isEmpty == true)
+        #expect((state["scripts"] as? [String: Any])?.isEmpty == true && (state["domains"] as? [Any])?.isEmpty == true)
+        #expect((state["denied"] as? [String] ?? []) == [])
+        let zone = (state["zones"] as? [[String: Any]])?.first { $0["name"] as? String == "taken.example" }
+        #expect((((zone?["catchAll"] as? [String: Any])?["actions"] as? [[String: Any]])?.first?["value"] as? [String]) == ["other-worker"], "恢复原来的收信方式")
+        // 已经删完再点一次也不报错
+        try await deployer.remove(ready.deployment, mailbox: mailbox)
     }
 
     @Test("名字和签名、联系人；正文图片接口只能取图片") func directory() async throws {

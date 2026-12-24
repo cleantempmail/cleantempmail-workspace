@@ -216,3 +216,18 @@ system.post("/system/events/clear", async (c) => {
   await c.env.DB.prepare("DELETE FROM events").run();
   return c.json({ ok: true });
 });
+
+// 手机应用「从 Cloudflare 移除」：先清空 R2 里的文件，桶空了才能删。每次最多删 1 万个，应用循环调用到 done 为止。
+// 只对手机应用自己部署的实例开放
+system.post("/system/erase", async (c) => {
+  if (c.env.DEPLOYED_BY !== "mailcabin-app") return c.json({ error: "只能移除由手机应用开通的邮箱" }, 403);
+  const { confirm } = await c.req.json<{ confirm?: string }>().catch(() => ({}) as { confirm?: string });
+  if (confirm !== "erase") return c.json({ error: "缺少确认" }, 400);
+  if (!c.env.MAIL) return c.json({ done: true });
+  for (let i = 0; i < 10; i++) {
+    const { objects } = await c.env.MAIL.list({ limit: 1000 });
+    if (!objects.length) return c.json({ done: true });
+    await c.env.MAIL.delete(objects.map((o) => o.key));
+  }
+  return c.json({ done: false });
+});

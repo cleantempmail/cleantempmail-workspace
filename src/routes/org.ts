@@ -185,8 +185,8 @@ org.get("/push/key", async (c) => c.json({ key: await vapidPublicKey(c.env) }));
 org.post("/push/subscribe", async (c) => {
   const { endpoint, keys } = await c.req.json<{ endpoint: string; keys?: unknown }>();
   if (!/^https:\/\//.test(endpoint ?? "")) return c.json({ error: "无效的订阅" }, 400);
-  await c.env.DB.prepare("INSERT INTO push_subs (endpoint, user_id, keys, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id")
-    .bind(endpoint, c.get("session").userId, JSON.stringify(keys ?? null), now())
+  await c.env.DB.prepare("INSERT INTO push_subs (endpoint, user_id, keys, created_at, session_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, session_id = excluded.session_id")
+    .bind(endpoint, c.get("session").userId, JSON.stringify(keys ?? null), now(), c.get("session").id)
     .run();
   return c.json({ ok: true });
 });

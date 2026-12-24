@@ -98,66 +98,21 @@ private struct WelcomeView: View {
                     Button("连接已有的邮箱") { connecting = true }
                         .padding(.top, 4)
                         .disabled(setup.busy)
+                    Button("先看看演示") { app.enterDemo() }.disabled(setup.busy)
                 } else {
                     PrimaryButton(title: "连接已有的邮箱") { connecting = true }
                     Text("这个测试版只能连接已有的邮箱，还不能开通新的")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    Button("先看看演示") { app.enterDemo() }.padding(.top, 4)
                 }
             }
+            .multilineTextAlignment(.center)
             .padding(24)
             .frame(maxWidth: 560)
         }
-        .sheet(isPresented: $connecting) { ConnectExistingView() }
-    }
-}
-
-/// 已经在用网页版的人：填网址和管理员密码，不会重新部署
-private struct ConnectExistingView: View {
-    @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @State private var address = ""
-    @State private var password = ""
-    @State private var busy = false
-    @State private var error: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("网址，例如 mail.example.com", text: $address)
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("管理员密码", text: $password).textContentType(.password)
-                } footer: {
-                    Text("填你平时打开网页版邮箱的地址。还没有管理员密码的话，先在网页版「设置 → 账户与安全」里设置一个。")
-                }
-                if let error { Section { ErrorText(message: error) } }
-                Section {
-                    PrimaryButton(title: "连接", busy: busy) { Task { await connect() } }
-                        .disabled(address.isEmpty || password.isEmpty)
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
-            }
-            .navigationTitle("连接已有的邮箱")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-        }
-        .interactiveDismissDisabled(busy)
-    }
-
-    private func connect() async {
-        busy = true
-        error = nil
-        defer { busy = false }
-        do {
-            try await app.connectExisting(address: address, password: password)
-        } catch {
-            self.error = SetupModel.explain(error)
-        }
+        .sheet(isPresented: $connecting) { ConnectView() }
+        .modifier(PairingWhenFronted(covered: connecting))
     }
 }
 
@@ -197,6 +152,12 @@ private struct FeatureRow: View {
         }
         .accessibilityElement(children: .combine)
     }
+}
+
+/// 连接页开着时由它来问，免得两层页面同时弹窗
+private struct PairingWhenFronted: ViewModifier {
+    let covered: Bool
+    func body(content: Content) -> some View { if covered { content } else { content.pairingPrompt() } }
 }
 
 private struct ChooseAccountView: View {
