@@ -53,7 +53,7 @@ account.post("/account/passkeys/begin", async (c) => {
   const { rpId } = rpOf(c.req.url);
   return c.json({
     challenge: await newChallenge(c.env, "register"),
-    rp: { id: rpId, name: "CleanTempMail Workspace" },
+    rp: { id: rpId, name: "Mailcabin" },
     user: { id: s.userId, name: s.email || "admin", displayName: s.email || "管理员" },
     excludeCredentials: results.map((r) => r.id),
   });

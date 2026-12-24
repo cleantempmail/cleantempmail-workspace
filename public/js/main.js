@@ -1,4 +1,4 @@
-// CleanTempMail Workspace —— 入口：布局、侧栏、路由、轮询、快捷键
+// Mailcabin —— 入口：布局、侧栏、路由、轮询、快捷键
 import { api } from "./api.js";
 import { composerHasUnsaved, hasPendingSends, openComposer, reattachInline } from "./compose.js";
 import { icon } from "./icons.js";
@@ -35,7 +35,7 @@ async function boot() {
   await initI18n();
   store.me = await api("/me");
   if (!store.me.loggedIn) {
-    document.title = "登录 · CleanTempMail Workspace";
+    document.title = "登录 · Mailcabin";
     // 还没有管理员：首次设置（粘贴 API 令牌 + 设置密码）；本地开发模式直接显示登录页
     return store.me.unclaimed && !store.me.devLogin ? renderSetup(root) : renderLogin(root);
   }
@@ -306,7 +306,7 @@ function renderSidebar() {
     .join("");
 
   el.innerHTML = `
-    <div class="sb-brand"><a href="#/inbox" aria-label="CleanTempMail Workspace 收件箱">${BRAND}</a></div>
+    <div class="sb-brand"><a href="#/inbox" aria-label="Mailcabin 收件箱">${BRAND}</a></div>
     <button class="btn primary compose-btn" data-compose-side>${icon("pen")}<span>写邮件</span><kbd>c</kbd></button>
     <nav class="sb-nav" aria-label="文件夹">
       ${item("inbox", { count: s.unread, strong: true })}
@@ -406,7 +406,7 @@ function updateTitle() {
   const n = store.stats.unread;
   const r = store.route;
   const t = r.view === "settings" ? "设置" : r.view === "domains" ? "域名管理" : r.view === "addresses" ? "地址管理" : viewTitle();
-  document.title = `${n ? `(${n}) ` : ""}${t} · CleanTempMail Workspace`;
+  document.title = `${n ? `(${n}) ` : ""}${t} · Mailcabin`;
   setFaviconBadge(n);
   navigator.setAppBadge?.(n)?.catch?.(() => {}); // 0 会清除角标；不传参数会显示一个圆点
 }
@@ -417,7 +417,7 @@ function setFaviconBadge(n) {
   const link = document.querySelector('link[rel="icon"][type="image/png"]') ?? document.querySelector('link[rel="icon"]');
   if (!link) return;
   if (!n) {
-    link.href = "/brand/favicon-32.png?v=3";
+    link.href = "/brand/favicon-32.png?v=4";
     return;
   }
   const draw = () => {
@@ -441,7 +441,7 @@ function setFaviconBadge(n) {
   if (faviconImg?.complete) return draw();
   faviconImg = new Image();
   faviconImg.onload = draw;
-  faviconImg.src = "/brand/favicon-32.png?v=3";
+  faviconImg.src = "/brand/favicon-32.png?v=4";
 }
 
 // ---------- 数据刷新 ----------
@@ -697,7 +697,7 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 boot().catch((e) => {
-  root.innerHTML = `<div class="fatal"><img src="/brand/logo.svg?v=3" alt="" width="56" /><h2>加载失败</h2><p>${esc(e.message)}</p><button class="btn" data-retry>重试</button></div>`;
+  root.innerHTML = `<div class="fatal"><img src="/brand/logo.svg?v=4" alt="" width="56" /><h2>加载失败</h2><p>${esc(e.message)}</p><button class="btn" data-retry>重试</button></div>`;
   root.querySelector("[data-retry]").onclick = () => location.reload();
 });
 

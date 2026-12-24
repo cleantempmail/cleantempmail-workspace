@@ -172,8 +172,8 @@ org.post("/members/:id/invite", requireAdmin, async (c) => {
   await sendSystemMail(
     c.env,
     m.email,
-    "你被邀请加入 CleanTempMail Workspace",
-    `你好${m.name ? " " + m.name : ""}：\n\n你已被添加为 CleanTempMail Workspace 的成员。点击下面的链接登录（7 天内有效，只能使用一次）：\n${link}\n\n之后可以在登录页输入这个邮箱，随时获取新的登录链接：\n${new URL("/", c.req.url).toString()}`,
+    "你被邀请加入 Mailcabin",
+    `你好${m.name ? " " + m.name : ""}：\n\n你已被添加为 Mailcabin 的成员。点击下面的链接登录（7 天内有效，只能使用一次）：\n${link}\n\n之后可以在登录页输入这个邮箱，随时获取新的登录链接：\n${new URL("/", c.req.url).toString()}`,
   );
   return c.json({ ok: true });
 });
@@ -356,7 +356,7 @@ org.get("/export.mbox", async (c) => {
       await w.close();
     })().catch((e) => w.abort(e)),
   );
-  const name = `cleantempmail-${domain || mailbox || "all"}-${page + 1}.mbox`.replace(/[^\w.@-]/g, "_");
+  const name = `mailcabin-${domain || mailbox || "all"}-${page + 1}.mbox`.replace(/[^\w.@-]/g, "_");
   return new Response(readable, { headers: { "Content-Type": "application/mbox", "Content-Disposition": `attachment; filename="${name}"` } });
 });
 

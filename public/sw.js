@@ -39,7 +39,7 @@ async function writeNotified(s) {
 const newMailNotifications = () => self.registration.getNotifications({ tag: TAG }).catch(() => []);
 
 const show = (title, opts) =>
-  self.registration.showNotification(title, { icon: "/brand/apple-touch-icon.png?v=3", badge: "/brand/favicon-32.png?v=3", tag: TAG, renotify: true, ...opts });
+  self.registration.showNotification(title, { icon: "/brand/apple-touch-icon.png?v=4", badge: "/brand/favicon-32.png?v=4", tag: TAG, renotify: true, ...opts });
 
 async function onPush() {
   // 页面正开着且可见时不弹系统通知（页面自己会提示）
@@ -56,7 +56,7 @@ async function onPush() {
     if (res.ok) d = await res.json();
   } catch {}
   // 取不到详情（没有网络、登录过期）：只能提示有新邮件
-  if (!d) return show("CleanTempMail Workspace", { body: en ? "New mail" : "收到新邮件", data: { url: "/#/inbox" } });
+  if (!d) return show("Mailcabin", { body: en ? "New mail" : "收到新邮件", data: { url: "/#/inbox" } });
 
   await (d.unread ? self.navigator.setAppBadge?.(d.unread) : self.navigator.clearAppBadge?.())?.catch?.(() => {});
   const fresh = d.recent.filter((m) => !seen.ids.includes(m.id));
@@ -76,7 +76,7 @@ async function onPush() {
   // 还有没看的：把正在显示的那条原样再放一次，不响；都看过了：放一条说明后马上收起，连同之前的一起清掉
   const [old] = await newMailNotifications();
   if (old && d.unread) return show(old.title, { body: old.body, data: old.data, timestamp: old.timestamp, renotify: false, silent: true });
-  await show("CleanTempMail Workspace", { body: en ? "No new unread mail" : "没有新的未读邮件", renotify: false, silent: true, data: { url: "/#/inbox" } });
+  await show("Mailcabin", { body: en ? "No new unread mail" : "没有新的未读邮件", renotify: false, silent: true, data: { url: "/#/inbox" } });
   for (const n of await newMailNotifications()) n.close();
 }
 

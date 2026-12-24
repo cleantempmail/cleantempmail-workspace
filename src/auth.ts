@@ -475,7 +475,7 @@ auth.post("/magic", async (c) => {
     .run();
   const link = new URL(`/auth/magic/${token}`, c.req.url).toString();
   c.executionCtx.waitUntil(
-    sendSystemMail(c.env, addr, "登录 CleanTempMail Workspace", `你好${member.name ? " " + member.name : ""}：\n\n点击下面的链接登录（15 分钟内有效，只能使用一次）：\n${link}\n\n如果不是你本人操作，请忽略这封邮件。`).catch((e) =>
+    sendSystemMail(c.env, addr, "登录 Mailcabin", `你好${member.name ? " " + member.name : ""}：\n\n点击下面的链接登录（15 分钟内有效，只能使用一次）：\n${link}\n\n如果不是你本人操作，请忽略这封邮件。`).catch((e) =>
       console.warn("magic link send failed", e),
     ),
   );
@@ -487,8 +487,8 @@ auth.post("/magic", async (c) => {
 auth.get("/magic/:token", async (c) => {
   const en = !/^zh/i.test(c.req.header("accept-language") ?? "");
   const t = en
-    ? { title: "Sign in to CleanTempMail Workspace", btn: "Sign in", note: "This link can be used once and expires in 15 minutes." }
-    : { title: "登录 CleanTempMail Workspace", btn: "登录", note: "这个链接只能使用一次，15 分钟内有效。" };
+    ? { title: "Sign in to Mailcabin", btn: "Sign in", note: "This link can be used once and expires in 15 minutes." }
+    : { title: "登录 Mailcabin", btn: "登录", note: "这个链接只能使用一次，15 分钟内有效。" };
   return c.html(
     `<!doctype html><html lang="${en ? "en" : "zh-CN"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${t.title}</title>
 <style>body{font:15px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#f3f4f7;color:#1f2329;display:grid;place-items:center;min-height:100vh;margin:0}
@@ -527,7 +527,7 @@ export async function sendSystemMail(env: Env, to: string, subject: string, text
     from = `noreply@${d.name}`;
     provider = d.send_provider;
   }
-  await sendVia(env, provider, { from: { email: from, name: "CleanTempMail Workspace" }, to: [to], cc: [], bcc: [], subject, text, headers: {}, attachments: [] });
+  await sendVia(env, provider, { from: { email: from, name: "Mailcabin" }, to: [to], cc: [], bcc: [], subject, text, headers: {}, attachments: [] });
 }
 
 auth.post("/logout", async (c) => {

@@ -1,13 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="CleanTempMail Workspace">
-  <defs>
-    <linearGradient id="g" x1="8" y1="14" x2="56" y2="52" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#6157ff"/>
-      <stop offset=".5" stop-color="#2f7bff"/>
-      <stop offset="1" stop-color="#14c8ff"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="#ffffff"/>
-  <rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#e1e6f0" stroke-width="1.5"/>
-  <rect x="10" y="16.5" width="44" height="31" rx="8.5" fill="none" stroke="url(#g)" stroke-width="4.4"/>
-  <path d="M16 23 23.8 33.6 32 25.8 40.2 33.6 48 23" fill="none" stroke="url(#g)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Mailcabin"><defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#E9F1FC"/></linearGradient></defs><rect width="1024" height="1024" rx="232" fill="url(#b)"/><rect x="6" y="6" width="1012" height="1012" rx="226" fill="none" stroke="#dfe7f3" stroke-width="12"/><path d="M652.0,202.0 A26 26 0 0 1 678.0,176.0 L722.0,176.0 A26 26 0 0 1 748.0,202.0 L748.0,394.0 A26 26 0 0 1 722.0,420.0 L678.0,420.0 A26 26 0 0 1 652.0,394.0 Z" fill="#0A56D6"/><path d="M476.0,186.5 A58 58 0 0 1 548.0,186.5 L836.0,414.6 A58 58 0 0 1 858.0,460.1 L858.0,748.0 A84 84 0 0 1 774.0,832.0 L250.0,832.0 A84 84 0 0 1 166.0,748.0 L166.0,460.1 A58 58 0 0 1 188.0,414.6 Z" fill="#0A56D6"/><path d="M278.0,396.0 A44 44 0 0 1 322.0,352.0 L702.0,352.0 A44 44 0 0 1 746.0,396.0 L746.0,736.0 A44 44 0 0 1 702.0,780.0 L322.0,780.0 A44 44 0 0 1 278.0,736.0 Z" fill="#FFFFFF"/><rect x="352" y="436" width="320" height="34" rx="17" fill="#C6DAF6"/><rect x="352" y="508" width="200" height="34" rx="17" fill="#C6DAF6"/><defs><linearGradient id="p" x1="0" y1="432" x2="0" y2="832" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#56B6FF"/><stop offset="1" stop-color="#0A78FF"/></linearGradient></defs><path d="M166.0,518.3 A34 34 0 0 1 219.2,490.3 L481.6,669.2 A54 54 0 0 0 542.4,669.2 L804.8,490.3 A34 34 0 0 1 858.0,518.3 L858.0,748.0 A84 84 0 0 1 774.0,832.0 L250.0,832.0 A84 84 0 0 1 166.0,748.0 Z" fill="url(#p)"/></svg>

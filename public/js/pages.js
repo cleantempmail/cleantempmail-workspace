@@ -10,7 +10,7 @@ import { $, avatarColor, esc, fmtRelative, h, lang } from "./util.js";
 
 export const REPO_URL = "https://github.com/cleantempmail/cleantempmail-workspace";
 
-const BRAND = `<span class="brand"><img src="/brand/logo.svg?v=3" alt="" class="brand-logo" /><span class="brand-text"><b>CleanTempMail</b><span class="brand-ws">Workspace</span></span></span>`;
+const BRAND = `<span class="brand"><img src="/brand/logo.svg?v=4" alt="" class="brand-logo" /><span class="brand-text"><b>Mailcabin</b></span></span>`;
 export { BRAND };
 
 // ---------- 登录 ----------
@@ -101,7 +101,7 @@ export function renderLogin(root) {
     </div>
     <div class="auth-panel">
       <div class="auth-card">
-        <h2>登录 Workspace</h2>
+        <h2>登录 Mailcabin</h2>
         <p class="muted">${store.me.appManaged ? "用手机扫码登录" : "管理员登录"}</p>
         ${store.me.appManaged ? `<div class="web-login"></div>` : ""}
         ${
@@ -276,7 +276,7 @@ const TOKEN_PERMS = [
   ["analytics", "read", "Analytics · Read (optional)"],
 ];
 export const tokenTemplateUrl = () =>
-  `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify(TOKEN_PERMS.map(([key, type]) => ({ key, type }))))}&accountId=*&zoneId=all&name=${encodeURIComponent("CleanTempMail Workspace")}`;
+  `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify(TOKEN_PERMS.map(([key, type]) => ({ key, type }))))}&accountId=*&zoneId=all&name=${encodeURIComponent("Mailcabin")}`;
 export const tokenPermsHtml = () => `<div class="scope-list">${TOKEN_PERMS.map(([, , label]) => `<code>${esc(label)}</code>`).join("")}</div>`;
 
 export function renderSetup(root) {
