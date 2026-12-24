@@ -4,19 +4,22 @@ import type { AppEnv } from "./env";
 import { serveProxiedImage } from "./privacy";
 import { account } from "./routes/account";
 import { RESEND_FREE_DOMAINS, resendKey, SendError, type Provider } from "./providers";
-import { checkHealth, connectResend, fixHealth, provisionDomain, refreshSendStatus, releaseResend, removeDomain, resendUsage, setFallback, setupSending } from "./provision";
+import { checkHealth, connectResend, fixHealth, provisionDomain, refreshSendStatus, releaseResend, removeDomain, resendUsage, RestoreError, setFallback, setupSending } from "./provision";
 import { compose, HttpError, LIMITS } from "./routes/compose";
+import { devices } from "./routes/devices";
 import { messages } from "./routes/messages";
 import { org } from "./routes/org";
 import { system } from "./routes/system";
 import { canUseDomain } from "./scope";
 import { encrypt, getSetting, getSettings, isEmail, logEventOnce, setSetting } from "./util";
+import { VERSION } from "./version";
 
 export const api = new Hono<AppEnv>();
 
 api.onError((err, c) => {
   if (err instanceof ReauthError) return c.json({ error: err.message, code: "reauth" }, 401);
   if (err instanceof SendError) return c.json({ error: err.message, code: err.code }, 400);
+  if (err instanceof RestoreError) return c.json({ error: err.message, code: "restore_failed" }, 409);
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
   console.error(err);
   // 意外错误记进系统事件，设置 → 系统状态里能看到
@@ -61,6 +64,7 @@ api.get("/me", async (c) => {
     optionalScopes: OPTIONAL_SCOPES,
     limits: LIMITS,
     ai: Boolean(c.env.AI),
+    version: session ? VERSION : undefined, // 手机应用据此判断有哪些功能；没登录时不公开
   });
 });
 
@@ -72,6 +76,7 @@ api.use("*", requireSession);
 api.route("/", messages);
 api.route("/", compose);
 api.route("/", org);
+api.route("/", devices); // 要在 account 前面：account 只给管理员用
 api.route("/", account);
 api.route("/", system);
 

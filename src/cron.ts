@@ -6,7 +6,7 @@ import { finalizeStale, purgeMessages, retryBlobTrash } from "./mail";
 import { runScheduled } from "./routes/compose";
 import { refreshNextIntercepts, refreshPendingSending } from "./provision";
 import { refreshDelivery } from "./routes/org";
-import { backfillPending, backfillStep, reconcileStats, repairMissingThreads, touch } from "./threads";
+import { backfillPending, backfillStep, indexFilesStep, reconcileStats, repairMissingThreads, touch } from "./threads";
 import { getSetting, logEventOnce, now, placeholders, setSetting } from "./util";
 import { blobs } from "./storage";
 
@@ -27,6 +27,7 @@ export async function everyMinute(env: Env): Promise<void> {
   await repairMissingThreads(env).catch(guard(env, "thread-repair", 0));
   await retryBlobTrash(env).catch(guard(env, "blob-trash", undefined));
   if (await backfillPending(env)) await backfillStep(env, 40).catch(guard(env, "backfill", undefined));
+  else await indexFilesStep(env).catch(guard(env, "index-files", undefined));
 
   // 每 15 分钟查一次投递状态（需要管理员登录过且 OAuth 勾选了 analytics.read）
   const last = Number((await getSetting(env, "delivery_checked_at")) ?? 0);

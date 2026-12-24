@@ -8,6 +8,7 @@ import { releaseResend } from "./resend.js";
 import { addPasskey, passkeySupported } from "./passkey.js";
 import { tokenPermsHtml, tokenTemplateUrl } from "./pages.js";
 import { shareLangWithSW, t as tr } from "./i18n.js";
+import { qrSvg } from "./qr.js";
 import { emit, isAdmin, store } from "./store.js";
 import { confirmDialog, modal, toast, toastError } from "./ui.js";
 import { esc, fmtRelative, fmtSize, h, prefs } from "./util.js";
@@ -55,6 +56,7 @@ const TABS = [
   ["delivery", "投递与退信", "activity", true],
   ["members", "团队成员", "users", true],
   ["account", "账户与安全", "key", true],
+  ["devices", "登录设备", "phone"],
   ["data", "数据", "database"],
   ["system", "系统状态", "stethoscope", true],
   ["shortcuts", "快捷键", "keyboard"],
@@ -75,7 +77,7 @@ export async function renderSettingsPage(el, tab) {
     </div>
   </div>`;
   const body = el.querySelector(".tab-body");
-  const render = { general, identities, templates, labels, rules, spam, sending, delivery, members, account, data, system, shortcuts }[tab];
+  const render = { general, identities, templates, labels, rules, spam, sending, delivery, members, account, devices, data, system, shortcuts }[tab];
   // 没有缓存时先给一个骨架，避免空白
   body.innerHTML = `<section class="set-card"><div class="set-row"><div><i class="sk w40"></i><i class="sk w70"></i></div></div><div class="set-row"><div><i class="sk w70"></i><i class="sk w90"></i></div></div></section>`;
   rerender = () => body.isConnected && render(body).catch(() => {});
@@ -1147,6 +1149,69 @@ async function account(body) {
       toastError(err);
     }
   };
+}
+
+// ---------- 登录设备 ----------
+async function devices(body) {
+  const list = await load("/devices");
+  body.innerHTML = `
+    <section class="set-card">
+      <div class="set-row"><div><b>在手机上登录</b><span>在 iPhone 上安装 Mailcabin，扫描二维码就能登录，不用输入密码。</span></div>
+        <button class="btn primary sm" data-pair>${icon("phone")}显示二维码</button></div>
+    </section>
+    <section class="set-card">
+      <div class="set-row"><div><b>已登录的设备</b><span>有不认识的设备就移除，它会立即退出，也不再收到通知。</span></div>
+        ${list.length > 1 ? `<button class="btn sm" data-others>退出其他设备</button>` : ""}</div>
+      <div class="id-list">${list
+        .map(
+          (d) => `<div class="id-row"><span class="id-ic">${icon(/iPhone|iPad|Android/.test(d.device ?? "") ? "phone" : "logIn")}</span>
+          <div class="id-main"><b><span class="u">${esc(d.device || "")}</span>${d.device ? "" : "未知设备"}</b><span class="muted small">登录于 ${fmtRelative(d.created_at)}${d.last_seen_at ? ` · 最近使用 ${fmtRelative(d.last_seen_at)}` : ""}</span></div>
+          ${d.current ? `<span class="status ok">这台设备</span>` : `<button class="icon-btn sm" data-del-device="${esc(d.id)}" aria-label="移除">${icon("trash")}</button>`}</div>`,
+        )
+        .join("")}</div>
+    </section>`;
+  const refresh = () => {
+    cache.delete("/devices");
+    if (body.isConnected) devices(body);
+  };
+  body.querySelector("[data-pair]").onclick = () => showPairing(refresh);
+  body.querySelector("[data-others]")?.addEventListener("click", async () => {
+    if (!(await confirmDialog({ title: "退出其他设备？", message: "除了这台设备，其他地方都要重新登录。", confirmLabel: "退出", danger: true }))) return;
+    await api("/devices/revoke-others", { body: {} }).then(() => toast("其他设备已退出", { type: "success" }), toastError);
+    refresh();
+  });
+  body.querySelectorAll("[data-del-device]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        if (!(await confirmDialog({ title: "移除这台设备？", message: "它会立即退出登录，也不再收到新邮件通知。", confirmLabel: "移除", danger: true }))) return;
+        await api(`/devices/${encodeURIComponent(b.dataset.delDevice)}`, { method: "DELETE" }).catch(toastError);
+        refresh();
+      }),
+  );
+}
+
+async function showPairing(onDone) {
+  const p = await api("/pair", { body: {} }).catch(toastError);
+  if (!p) return;
+  // 就在这台手机上看网页时没法扫自己：给一个直接打开应用的按钮
+  const here = /iPhone|iPad/.test(navigator.userAgent) ? `<a class="btn primary" href="${esc(p.url)}">${icon("phone")}在 Mailcabin 中打开</a>` : "";
+  let timer;
+  const m = modal({
+    title: "在手机上登录",
+    body: `<div class="pair">${qrSvg(p.url, "登录二维码")}<p class="dialog-text">用 iPhone 的相机或 Mailcabin 登录页的「扫码登录」扫描。</p>${here}<p class="muted small">扫到的人可以直接看你的邮件，不要发给别人。二维码只能用一次，两分钟内有效。</p></div>`,
+    onClose: () => {
+      clearTimeout(timer);
+      onDone();
+    },
+  });
+  // 过期后换一张新的，不让人对着失效的二维码扫
+  timer = setTimeout(() => {
+    m.body.innerHTML = `<div class="pair"><p class="dialog-text">二维码已过期</p><button class="btn primary">${icon("refresh")}重新生成</button></div>`;
+    m.body.querySelector("button").onclick = () => {
+      m.close();
+      showPairing(onDone);
+    };
+  }, p.expiresIn * 1000);
 }
 
 // ---------- 快捷键 ----------

@@ -4,7 +4,7 @@ import { detectBounce } from "./bounce";
 import type { Env } from "./env";
 import { aiIsSpam, applyRules, blocklistAction, loadRules, parseAuth, type RuleActions } from "./filters";
 import { notifyNewMail } from "./push";
-import { ftsStatement, peopleText } from "./search";
+import { ftsStatement, peopleText, withFiles } from "./search";
 import { refreshThreads, touch } from "./threads";
 import { chunk, domainOf, escapeRegExp, getSettings, htmlToText, logEvent, now, placeholders, randomId, sha256hex, snippetOf } from "./util";
 import { blobs, putMany, type PutItem } from "./storage";
@@ -390,7 +390,7 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     ftsStatement(env, rowid, {
       subject,
       people: peopleText(fromName, fromAddr, rcpt, (parsed?.to ?? []).map((t) => `${t.name ?? ""} ${t.address ?? ""}`).join(" ")),
-      body: text,
+      body: withFiles(text, attachments),
     }),
   );
   if (folder === "inbox" && !spam && !isBounce) stmts.push(await upsertContact(env, domain, fromAddr, fromName));
@@ -517,7 +517,7 @@ export async function storeSent(
     .first<{ rowid: number }>();
   const stmts = [addressUpsert(env, mailbox, domain)];
   for (const a of [...m.to, ...m.cc, ...m.bcc]) stmts.push(await upsertContact(env, domain, a, null));
-  if (ins) stmts.push(ftsStatement(env, ins.rowid, { subject: m.subject, people: peopleText(m.from.name, mailbox, ...m.to, ...m.cc), body: m.text }));
+  if (ins) stmts.push(ftsStatement(env, ins.rowid, { subject: m.subject, people: peopleText(m.from.name, mailbox, ...m.to, ...m.cc), body: withFiles(m.text, attachments) }));
   await env.DB.batch(stmts);
   await refreshThreads(env, [threadId]);
   return { id, threadId };

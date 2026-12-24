@@ -47,6 +47,7 @@ function cloudflare() {
         return ok(z.dns.filter((r) => (!type || r.type === type) && (!name || r.name === name)));
       }
       if (rest === "/dns_records" && method === "POST") {
+        if (z.failDns) return fail(500, 1000, "Simulated failure");
         const rec = { id: `r${++seq}`, ...body };
         z.dns.push(rec);
         return ok(rec);
@@ -57,6 +58,11 @@ function cloudflare() {
         return ok({ id: del[1] });
       }
       if (rest === "/email/routing" && method === "GET") return ok({ enabled: z.routing });
+      if (rest === "/email/routing/dns" && method === "DELETE") {
+        z.routing = false;
+        z.dns = z.dns.filter((r) => !(r.type === "MX" && cfMx(r.content)));
+        return ok({ enabled: false });
+      }
       if (rest === "/email/routing/dns" && method === "POST") {
         if (z.name === "fail.test") return fail(400, 1000, "Simulated failure");
         if (z.dns.some((r) => r.type === "MX" && !cfMx(r.content))) return fail(400, 2008, "Non-Cloudflare MX records exist");
@@ -91,6 +97,10 @@ export async function startMockResend() {
     };
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/cf/__state") return json(200, cf.zones);
+    if (url.pathname === "/cf/__fail-dns") {
+      cf.zones[url.searchParams.get("zone")].failDns = url.searchParams.get("on") === "1";
+      return json(200, {});
+    }
     if (url.pathname === "/cf/__rules") {
       const { zone, rules } = JSON.parse(body || "{}");
       cf.zones[zone].rules = rules;

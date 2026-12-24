@@ -1,6 +1,6 @@
 // 会话汇总表与地址计数的维护：任何改动邮件的操作之后调用 touch()
 import type { Env } from "./env";
-import { ftsStatement, peopleText } from "./search";
+import { ftsStatement, peopleText, withFiles } from "./search";
 import { chunk, getSetting, now, placeholders, setSetting } from "./util";
 import { getMany } from "./storage";
 
@@ -284,6 +284,31 @@ export async function backfillStep(env: Env, budget = 40): Promise<{ done: boole
   await env.DB.batch(stmts);
   await refreshThreads(env, results.map((r) => r.thread_id));
   await setSetting(env, "backfill_v3", String(results[results.length - 1].rid));
+  return { done: false, processed: results.length };
+}
+
+// 按附件名搜索（1.3.0 加入）：给以前收到的、带附件的邮件重建索引。每分钟处理一小批，做完就不再运行
+export async function indexFilesStep(env: Env, budget = 20): Promise<{ done: boolean; processed: number }> {
+  const state = (await getSetting(env, "fts_files")) ?? "0";
+  if (state === "done") return { done: true, processed: 0 };
+  const { results } = await env.DB.prepare(
+    `SELECT rowid AS rid, id, mailbox, subject, from_addr, from_name, to_addrs, cc_addrs, snippet
+     FROM messages WHERE rowid > ? AND has_attachments = 1 ORDER BY rowid LIMIT ?`,
+  ).bind(Number(state) || 0, budget).all<any>();
+  if (!results.length) {
+    await setSetting(env, "fts_files", "done");
+    return { done: true, processed: 0 };
+  }
+  // 正文读取失败就整批留到下次，不能用空的正文覆盖原来的索引
+  const bodies = await getMany(env, results.map((m) => `msg/${m.id}/body.json`));
+  const stmts: D1PreparedStatement[] = [];
+  for (const m of results) {
+    const body = (await bodies.get(`msg/${m.id}/body.json`)?.json().catch(() => null)) as { text?: string; attachments?: { filename: string; inline?: boolean }[] } | null | undefined;
+    if (!body?.attachments?.length) continue;
+    stmts.push(ftsStatement(env, m.rid, { subject: m.subject ?? "", people: peopleText(m.from_name, m.from_addr, m.to_addrs, m.cc_addrs, m.mailbox), body: withFiles(body.text ?? m.snippet ?? "", body.attachments) }));
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  await setSetting(env, "fts_files", String(results[results.length - 1].rid));
   return { done: false, processed: results.length };
 }
 

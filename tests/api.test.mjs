@@ -1,5 +1,6 @@
 // 接口测试：收信、去重、会话归类、计数、整理操作、发送、定时发送、导入、安全相关的修复
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { before, describe, test } from "node:test";
 import { BASE, Client, cron, deliver, mail, MOCK, sleep, sql } from "./helpers.mjs";
 
@@ -396,6 +397,24 @@ describe("添加域名", () => {
     assert.equal(sql("SELECT route_intercepts FROM domains WHERE name = 'mx.test'")[0].route_intercepts, null);
   });
 
+  test("移除域名：原来的 MX 恢复成接通之前的样子；恢复失败时域名还在，可以再试", async () => {
+    const failDns = (on) => fetch(`${MOCK}/cf/__fail-dns?zone=z-mx&on=${on}`);
+    const exists = () => sql("SELECT COUNT(*) AS n FROM domains WHERE name = 'mx.test'")[0].n;
+    await failDns(1);
+    const failed = await c.req("/api/domains/mx.test", { method: "DELETE" });
+    assert.equal(failed.status, 409);
+    assert.match(failed.data.error, /手动添加这些 MX 记录：aspmx\.l\.google\.com/);
+    assert.equal(exists(), 1, "没恢复好就不移除");
+    await failDns(0);
+    const r = await c.api("/domains/mx.test", { method: "DELETE" });
+    assert.ok(r.mx > 0);
+    const z = (await cfState())["z-mx"];
+    assert.equal(z.routing, false);
+    assert.deepEqual(z.dns.filter((x) => x.type === "MX").map((x) => x.content), ["aspmx.l.google.com"], "只剩原来的 MX");
+    assert.equal(exists(), 0);
+    assert.equal(sql("SELECT COUNT(*) AS n FROM settings WHERE key = 'mx_backup:z-mx'")[0].n, 0);
+  });
+
   test("删掉旧 MX 后仍然开启失败：把旧 MX 恢复回去", async () => {
     const r = await c.api("/domains", { body: { zoneId: "z-fail", replaceMx: true } });
     assert.equal(r.ok, false);
@@ -457,6 +476,67 @@ describe("手机应用", () => {
     } finally {
       sql("UPDATE settings SET value = 'dev-user' WHERE key = 'owner_user_id'");
     }
+  });
+
+  test("扫码登录：代码只能用一次，过期无效；设备列表只看到自己的，移除后立即退出并删掉推送登记", async () => {
+    const pair = await c.api("/pair", { body: {} });
+    const url = new URL(pair.url);
+    assert.equal(url.protocol, "mailcabin:");
+    assert.equal(url.searchParams.get("u"), BASE);
+    const code = url.searchParams.get("c");
+    assert.equal(sql(`SELECT COUNT(*) AS n FROM pairings WHERE hash = '${code}'`)[0].n, 0, "数据库里只有哈希");
+    assert.equal((await app("/auth/pair", { body: { code: "0".repeat(64) } })).status, 400);
+    const login = await app("/auth/pair", { body: { code }, headers: { "X-Device": "iPhone; iOS 27.3" } });
+    assert.equal(login.status, 200, JSON.stringify(login.data));
+    assert.equal((await app("/auth/pair", { body: { code } })).status, 400, "用过就失效");
+    const { session } = login.data;
+
+    const second = new URL((await c.api("/pair", { body: {} })).url).searchParams.get("c");
+    sql("UPDATE pairings SET expires_at = 1");
+    assert.equal((await app("/auth/pair", { body: { code: second } })).status, 400, "过期无效");
+
+    await app("/api/push", { session, body: { endpoint: "https://push.example.com/s/abc", keys: null } }).then((r) => assert.ok(r.status < 500));
+    sql("INSERT OR IGNORE INTO sessions (id, user_id, expires_at, created_at) VALUES ('other-person', 'member:x', 9999999999, 1)");
+    const list = (await app("/api/devices", { session })).data;
+    assert.ok(!list.some((d) => d.id === "other-person"));
+    const phone = list.find((d) => d.current);
+    assert.equal(phone.device, "iPhone · iOS 27.3");
+    sql(`INSERT OR REPLACE INTO push_subs (endpoint, user_id, created_at, session_id) VALUES ('https://p.example/1', 'dev-user', 1, '${phone.id}')`);
+    await c.api("/devices/other-person", { method: "DELETE" });
+    assert.equal(sql("SELECT COUNT(*) AS n FROM sessions WHERE id = 'other-person'")[0].n, 1, "不能移除别人的设备");
+    await c.api(`/devices/${phone.id}`, { method: "DELETE" });
+    assert.equal((await app("/api/threads", { session })).status, 401);
+    assert.equal(sql("SELECT COUNT(*) AS n FROM push_subs WHERE endpoint = 'https://p.example/1'")[0].n, 0);
+    sql("DELETE FROM sessions WHERE id = 'other-person'");
+  });
+
+  test("成员也能看自己的设备和扫码登录；停用后代码失效", async () => {
+    sql("INSERT INTO members (id, email, scope, disabled, created_at) VALUES ('m-pair', 'pair@example.com', '{\"all\":true,\"domains\":[],\"addresses\":[]}', 0, 1)");
+    const sid = "b".repeat(64);
+    const hash = createHash("sha256").update(sid).digest("hex");
+    sql(`INSERT INTO sessions (id, user_id, email, expires_at, created_at) VALUES ('${hash}', 'member:m-pair', 'pair@example.com', 9999999999, 1)`);
+    assert.equal((await app("/api/devices", { session: sid })).data.length, 1);
+    const code = new URL((await app("/api/pair", { session: sid, body: {} })).data.url).searchParams.get("c");
+    sql("UPDATE members SET disabled = 1 WHERE id = 'm-pair'");
+    assert.equal((await app("/auth/pair", { body: { code } })).status, 403);
+    sql("DELETE FROM members WHERE id = 'm-pair'");
+    sql(`DELETE FROM sessions WHERE id = '${hash}'`);
+  });
+
+  test("按附件名搜索：新邮件马上能搜到，以前的邮件由定时任务补上", async () => {
+    await deliver(mail({ to: HR, subject: "看附件", text: "正文没有提到", attachments: [{ name: "年度报价单_v7.pdf", type: "application/pdf", data: "x" }] }), HR);
+    const hits = async (q) => (await threads(`view=inbox&q=${encodeURIComponent(q)}`)).filter((t) => t.subject === "看附件").length;
+    assert.equal(await hits("报价单"), 1);
+    assert.equal(await hits("v7"), 1);
+    // 模拟升级前的索引：没有附件名
+    sql("UPDATE messages_fts SET body = 'old' WHERE rowid = (SELECT rowid FROM messages WHERE subject = '看附件')");
+    sql("DELETE FROM settings WHERE key = 'fts_files'");
+    assert.equal(await hits("报价单"), 0);
+    for (let i = 0; i < 12 && sql("SELECT value FROM settings WHERE key = 'fts_files'")[0]?.value !== "done"; i++) {
+      await cron("* * * * *");
+      await sleep(400);
+    }
+    assert.equal(await hits("报价单"), 1);
   });
 
   test("接 Resend：没带授权时说明原因；已经填了自己的密钥时不会被替换", async () => {

@@ -12,7 +12,7 @@ wrangler.local.jsonc
 .cloudflare/
 
 .wrangler.*.jsonc
-.wrangler.test.json
+.wrangler.test*.json
 
 # 苹果推送密钥等私密文件：只留在本机，绝不提交（仓库是公开的）
 /relay/secrets/

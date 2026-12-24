@@ -1,7 +1,7 @@
 // 浏览器测试（Playwright）：列表、阅读、写信、设置里的关键交互，以及英文界面不翻译用户内容
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { BASE, deliver, mail, sleep, sql } from "./helpers.mjs";
+import { Client, BASE, deliver, mail, sleep, sql } from "./helpers.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const HR = "hr@example.com";
@@ -26,6 +26,12 @@ before(async () => {
   browser = await chromium.launch();
   // 接口测试留下的异常记录会在打开应用时弹出提醒，先清掉，免得挡住按钮
   sql("DELETE FROM events");
+  // 单独跑这个文件时，接口测试建好的域名和发件设置还不存在
+  const t = Math.floor(Date.now() / 1000);
+  sql(`INSERT OR IGNORE INTO domains (name, zone_id, account_id, receive_status, send_provider, send_status, created_at, updated_at) VALUES
+    ('example.com', 'z1', 'a1', 'active', 'resend', 'active', ${t}, ${t}), ('other.test', 'z2', 'a1', 'active', 'none', 'none', ${t}, ${t})`);
+  const setup = await new Client().login();
+  await setup.api("/settings", { method: "PUT", body: { resendApiKey: "re_test_key" } });
   // 足够多的邮件，用来测试列表滚动
   for (let i = 0; i < 45; i++) await deliver(mail({ to: HR, subject: `批量邮件 ${String(i).padStart(2, "0")}`, from: `user${i}@bulk.test` }), HR, `user${i}@bulk.test`);
   await deliver(mail({ to: HR, subject: "长会话", html: "<p>第一封 <b>HTML</b> 邮件</p>" }), HR);
@@ -214,6 +220,15 @@ describe("设置", () => {
     const page = await open();
     await page.goto(BASE + "/#/settings/system");
     await page.waitForSelector(".set-card", { hasText: "今日用量" });
+    await page.context().close();
+  });
+
+  test("登录设备：列出这台设备，能显示登录二维码", async () => {
+    const page = await open();
+    await page.goto(BASE + "/#/settings/devices");
+    await page.waitForSelector(".id-row .status.ok");
+    await page.click("[data-pair]");
+    await page.waitForSelector(".pair svg.qr path");
     await page.context().close();
   });
 

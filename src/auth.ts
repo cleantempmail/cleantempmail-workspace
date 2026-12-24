@@ -88,16 +88,26 @@ async function tokenRequest(env: Env, params: Record<string, string>): Promise<T
   };
 }
 
-async function insertSession(env: Env, userId: string, email: string | null, tokens: Tokens | null, ttl: number): Promise<string> {
+// 设备列表里显示的名字：手机应用用 X-Device 自报（"iPhone; iOS 27.3"，请求头只能放英文），浏览器从 User-Agent 里认
+function deviceName(c: Context<AppEnv>): string {
+  const own = c.req.header("x-device")?.replace(/[^\x20-\x7e]/g, "").replace(/;\s*/g, " · ").trim().slice(0, 60);
+  if (own) return own;
+  const ua = c.req.header("user-agent") ?? "";
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+  return [browser, os].filter(Boolean).join(" · ");
+}
+
+async function insertSession(c: Context<AppEnv>, userId: string, email: string | null, tokens: Tokens | null, ttl: number): Promise<string> {
   const sid = randomId(32);
-  await env.DB.prepare("INSERT INTO sessions (id, user_id, email, tokens, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(await sha256hex(sid), userId, email, tokens ? await encrypt(env, JSON.stringify(tokens)) : null, now() + ttl, now())
+  await c.env.DB.prepare("INSERT INTO sessions (id, user_id, email, tokens, expires_at, created_at, device, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(await sha256hex(sid), userId, email, tokens ? await encrypt(c.env, JSON.stringify(tokens)) : null, now() + ttl, now(), deviceName(c) || null, now())
     .run();
   return sid;
 }
 
 async function createSession(c: Context<AppEnv>, userId: string, email: string | null, tokens: Tokens | null) {
-  const sid = await insertSession(c.env, userId, email, tokens, SESSION_TTL);
+  const sid = await insertSession(c, userId, email, tokens, SESSION_TTL);
   setCookie(c, cookieName(c), sid, { httpOnly: true, secure: !isLocal(c), sameSite: "Lax", path: "/", maxAge: SESSION_TTL });
 }
 
@@ -238,8 +248,24 @@ auth.post("/app/session", async (c) => {
     throw e;
   });
   if ("error" in who) return c.json({ error: who.error }, 403);
-  const session = await insertSession(c.env, who.id, who.email, null, APP_SESSION_TTL);
+  const session = await insertSession(c, who.id, who.email, null, APP_SESSION_TTL);
   return c.json({ session, expiresAt: now() + APP_SESSION_TTL, email: who.email, claimed: who.claimed });
+});
+
+// 扫码登录：已登录的网页或手机生成一次性代码（见 routes/devices.ts），新设备扫码后来这里换会话。
+// 代码是 32 字节随机数，猜不出来；只能用一次，两分钟有效
+auth.post("/pair", async (c) => {
+  const { code } = await c.req.json<{ code?: string }>().catch(() => ({}) as { code?: string });
+  if (!/^[0-9a-f]{64}$/.test(String(code ?? ""))) return c.json({ error: "二维码不对，请重新扫一次" }, 400);
+  const row = await c.env.DB.prepare("DELETE FROM pairings WHERE hash = ? RETURNING user_id, email, expires_at").bind(await sha256hex(code!)).first<{ user_id: string; email: string | null; expires_at: number }>();
+  if (!row || row.expires_at < now()) return c.json({ error: "二维码已失效，请在原来的设备上重新生成" }, 400);
+  // 生成之后账户可能已经换人或停用
+  const ok = row.user_id.startsWith("member:")
+    ? await c.env.DB.prepare("SELECT 1 FROM members WHERE id = ? AND disabled = 0").bind(row.user_id.slice(7)).first()
+    : (await getSetting(c.env, "owner_user_id")) === row.user_id;
+  if (!ok) return c.json({ error: "这个账户已经不能登录" }, 403);
+  const session = await insertSession(c, row.user_id, row.email, null, APP_SESSION_TTL);
+  return c.json({ session, expiresAt: now() + APP_SESSION_TTL, email: row.email });
 });
 
 // ---------- 不依赖 OAuth 的管理员登录 ----------
@@ -320,6 +346,7 @@ auth.post("/reset", async (c) => {
     settingStmt(c.env, "cf_api_token", await encrypt(c.env, token)),
     settingStmt(c.env, "cf_token_missing", JSON.stringify(checked.missing)),
     ...(st.account_id ? [] : [settingStmt(c.env, "account_id", checked.accountId)]),
+    c.env.DB.prepare("DELETE FROM push_subs WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)").bind(st.owner_user_id),
     c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(st.owner_user_id),
     c.env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(st.owner_user_id),
   ]);
@@ -507,7 +534,7 @@ auth.post("/logout", async (c) => {
         );
       } catch {}
     }
-    await c.env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(id).run();
+    await c.env.DB.batch([c.env.DB.prepare("DELETE FROM push_subs WHERE session_id = ?").bind(id), c.env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(id)]);
   }
   deleteCookie(c, "__Host-sid", { path: "/", secure: true });
   deleteCookie(c, "sid", { path: "/" });
@@ -527,6 +554,7 @@ interface SessionRow {
   m_scope: string | null;
   m_disabled: number | null;
   api: number;
+  last_seen_at: number | null;
 }
 
 export async function loadSession(c: Context<AppEnv>): Promise<Session | null> {
@@ -534,7 +562,7 @@ export async function loadSession(c: Context<AppEnv>): Promise<Session | null> {
   if (!sid) return null;
   // 会话、主人设置、成员信息一次查询取回（每个请求都要执行，必须只有一次往返）
   const row = await c.env.DB.prepare(
-    `SELECT s.id, s.user_id, s.email, s.tokens, (SELECT value FROM settings WHERE key = 'owner_user_id') AS owner,
+    `SELECT s.id, s.user_id, s.email, s.tokens, s.last_seen_at, (SELECT value FROM settings WHERE key = 'owner_user_id') AS owner,
        EXISTS (SELECT 1 FROM settings WHERE key = 'cf_api_token') AS api,
        m.scope AS m_scope, m.disabled AS m_disabled
      FROM sessions s LEFT JOIN members m ON s.user_id LIKE 'member:%' AND m.id = substr(s.user_id, 8)
@@ -543,6 +571,11 @@ export async function loadSession(c: Context<AppEnv>): Promise<Session | null> {
     .bind(await sha256hex(sid), now())
     .first<SessionRow>();
   if (!row) return null;
+  // 最近使用时间：每小时最多写一次。手机应用（Bearer）用着就一直有效，不会过一年突然要重新登录
+  if (now() - (row.last_seen_at ?? 0) > 3600) {
+    const extend = c.req.header("authorization") ? now() + APP_SESSION_TTL : 0;
+    c.executionCtx.waitUntil(c.env.DB.prepare("UPDATE sessions SET last_seen_at = ?, expires_at = MAX(expires_at, ?) WHERE id = ?").bind(now(), extend, row.id).run().catch(() => {}));
+  }
   if (row.user_id.startsWith("member:")) {
     if (row.m_scope === null || row.m_disabled) return null;
     return { id: row.id, userId: row.user_id, email: row.email, role: "member", scope: parseScope(row.m_scope), hasCfToken: false };
