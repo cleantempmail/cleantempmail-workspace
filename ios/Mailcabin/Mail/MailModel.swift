@@ -10,6 +10,8 @@ final class MailModel {
     private(set) var labels: [MailLabel] = []
     private(set) var domains: [MailDomain] = []
     private(set) var identities: [MailIdentity] = []
+    private(set) var rules: [MailRule] = []
+    private(set) var blocked: [BlockedSender] = []
     private(set) var list: ThreadListModel
     /// 草稿、定时发送有变化时加一，相应的列表据此刷新
     private(set) var draftsVersion = 0
@@ -59,9 +61,13 @@ final class MailModel {
         async let labels = try? app.call { try await $0.labels() }
         async let domains = try? app.call { try await $0.domains() }
         async let identities = try? app.call { try await $0.identities() }
+        async let rules = try? app.call { try await $0.rules() }
+        async let blocked = try? app.call { try await $0.blocked() }
         if let labels = await labels, labels != self.labels { self.labels = labels }
         if let domains = await domains, domains != self.domains { self.domains = domains }
         if let identities = await identities, identities != self.identities { self.identities = identities }
+        if let rules = await rules, rules != self.rules { self.rules = rules }
+        if let blocked = await blocked, blocked != self.blocked { self.blocked = blocked }
     }
 
     /// 应用开着时定时看一眼：有变化才刷新列表
@@ -102,9 +108,16 @@ final class MailModel {
         let snapshot = list.apply(action, to: set, label: label)
         adjustUnread(action, wasUnread: wasUnread.count, ids: ids.count)
         if [.read, .archive, .trash, .spam, .snooze, .delete].contains(action) { MailNotifications.clear(threads: set) }
+        // 有来有往的会话只删这一边的邮件；列表里找不到的（从通知打开）也按有来有往处理，免得多删
+        let split = action == .trash ? ids.filter { id in list.threads.first { $0.id == id }?.isMixed ?? true } : []
+        let whole = ids.filter { !split.contains($0) }
+        let side = list.folder.side
+        let removed = Removed()
         enqueue {
             do {
-                try await self.app.call { try await $0.act(action, on: ids, until: until, label: label, blockSender: blockSender) }
+                if !whole.isEmpty { try await self.app.call { try await $0.act(action, on: whole, until: until, label: label, blockSender: blockSender) } }
+                for id in split { removed.ids += try await self.app.call { try await $0.trash(thread: id, side: side) } }
+                list.settle(snapshot)
             } catch {
                 list.restore(snapshot)
                 self.toasts.error(error)
@@ -114,17 +127,26 @@ final class MailModel {
         }
         guard !quiet, let text = Self.message(action, count: ids.count, until: until) else { return }
         if let undo = action.undo, action != .read, action != .unread, action != .star, action != .unstar {
-            toasts.show(text, button: String(localized: "撤销")) { self.undo(undo, ids: ids, wasUnread: wasUnread, list: list, snapshot: snapshot) }
+            toasts.show(text, button: String(localized: "撤销")) {
+                self.undo(wasUnread: wasUnread, list: list, snapshot: snapshot) {
+                    if !whole.isEmpty { try await self.app.call { try await $0.act(undo, on: whole) } }
+                    let messages = removed.ids
+                    if !messages.isEmpty { try await self.app.call { try await $0.restore(messages: messages) } }
+                }
+            }
         } else {
             toasts.show(text)
         }
     }
 
-    private func undo(_ action: ThreadAction, ids: [String], wasUnread: [String], list: ThreadListModel, snapshot: ThreadListModel.Snapshot) {
+    /// 单独删掉的邮件编号，删完才知道，撤销时要用
+    private final class Removed { var ids: [String] = [] }
+
+    private func undo(wasUnread: [String], list: ThreadListModel, snapshot: ThreadListModel.Snapshot, _ reverse: @escaping @MainActor () async throws -> Void) {
         list.restore(snapshot)
         enqueue {
             do {
-                try await self.app.call { try await $0.act(action, on: ids) }
+                try await reverse()
                 // 归档、报告垃圾、稍后提醒会顺便标为已读：撤销时恢复原来没看过的状态
                 if !wasUnread.isEmpty { try await self.app.call { try await $0.act(.unread, on: wasUnread) } }
             } catch {
@@ -153,6 +175,7 @@ final class MailModel {
     }
 
     /// 打开会话后服务端已经标为已读，界面跟着变
+    /// 打开过的会话，未读数和通知都要跟着变
     func opened(_ id: String) {
         MailNotifications.clear(threads: [id])
         guard let thread = list.threads.first(where: { $0.id == id }), thread.isUnread else { return }
@@ -186,6 +209,81 @@ final class MailModel {
         default: nil
         }
     }
+
+    // MARK: 屏蔽和规则
+
+    func isBlocked(_ address: String) -> Bool { blocked.contains { $0.covers(address) } }
+
+    /// 屏蔽发件人（或整个域名），这个会话移到垃圾邮件；撤销时两样都还原
+    func block(_ pattern: String, thread: String) {
+        let list = list
+        let wasUnread = list.threads.filter { $0.id == thread && $0.isUnread }.map(\.id)
+        let snapshot = list.apply(.spam, to: [thread])
+        blocked.insert(BlockedSender(pattern: pattern), at: 0)
+        MailNotifications.clear(threads: [thread])
+        enqueue {
+            do {
+                try await self.app.call {
+                    try await $0.block(pattern)
+                    try await $0.act(.spam, on: [thread])
+                }
+                list.settle(snapshot)
+            } catch {
+                list.restore(snapshot)
+                self.toasts.error(error)
+            }
+            await self.refreshBlocked()
+            await self.refreshStats()
+        }
+        toasts.show(String(localized: "已屏蔽 \(pattern)"), button: String(localized: "撤销")) {
+            self.undo(wasUnread: wasUnread, list: list, snapshot: snapshot) {
+                try await self.app.call {
+                    try await $0.unblock(pattern)
+                    try await $0.act(.notspam, on: [thread])
+                }
+                await self.refreshBlocked()
+            }
+        }
+    }
+
+    func unblock(_ address: String) async {
+        let patterns = blocked.filter { $0.pattern == address || $0.covers(address) }.map(\.pattern)
+        do {
+            for pattern in patterns { try await app.call { try await $0.unblock(pattern) } }
+            toasts.show(String(localized: "已取消屏蔽"), .success)
+        } catch { toasts.error(error) }
+        await refreshBlocked()
+    }
+
+    /// 在名单页添加或修改；失败由调用的页面显示原因
+    func addBlock(_ pattern: String, action: BlockedSender.Action) async throws {
+        try await app.call { try await $0.block(pattern, action: action) }
+        await refreshBlocked()
+    }
+
+    func refreshBlocked() async { if let fresh = try? await app.call({ try await $0.blocked() }), fresh != blocked { blocked = fresh } }
+
+    func save(_ rule: MailRule) async throws {
+        try await app.call { try await $0.save(rule) }
+        await refreshRules()
+    }
+
+    func deleteRule(_ id: String) async {
+        rules.removeAll { $0.id == id }
+        do { try await app.call { try await $0.deleteRule(id) } } catch { toasts.error(error) }
+        await refreshRules()
+    }
+
+    /// 开关先在界面上生效，失败时还原
+    func setRule(_ id: String, enabled: Bool) async {
+        guard let i = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[i].enabled = enabled
+        let rule = rules[i]
+        do { try await app.call { try await $0.save(rule) } } catch { toasts.error(error) }
+        await refreshRules()
+    }
+
+    func refreshRules() async { if let fresh = try? await app.call({ try await $0.rules() }), fresh != rules { rules = fresh } }
 
     // MARK: 标签和身份
 

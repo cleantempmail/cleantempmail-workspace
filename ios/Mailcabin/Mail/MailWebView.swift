@@ -101,6 +101,20 @@ struct MailWebView: UIViewRepresentable {
       };
       window.cfmQuotes = (on) => { document.body.classList.toggle('cfm-hide-quotes', !on); measure(); };
       if (hasQuotes) document.body.classList.add('cfm-hide-quotes');
+      // 个人邮件末尾（以及折叠的引用前面）常有一串空行，去掉它们留下的空白
+      if (document.getElementById('cfm-plain')) {
+        const empty = (n) => n.nodeType === 8 || (n.nodeType === 3 ? !n.data.replace(/[\\s\\u00a0\\u200b]/g, '') : n.nodeName === 'BR' || (!n.matches('hr, input') && !n.querySelector('hr') && [...n.childNodes].every(empty)));
+        const trim = (box) => {
+          for (let n = box.lastChild, prev; n; n = prev) {
+            prev = n.previousSibling;
+            if (n.nodeType === 1 && (n.matches(quoteSelector) || n.matches('style, script'))) continue;
+            if (empty(n)) { n.remove(); continue; }
+            if (n.nodeType === 1) trim(n);
+            break;
+          }
+        };
+        trim(document.body);
+      }
       new ResizeObserver(measure).observe(document.body);
       document.querySelectorAll('img').forEach((i) => { i.addEventListener('load', measure); i.addEventListener('error', measure); });
       measure();

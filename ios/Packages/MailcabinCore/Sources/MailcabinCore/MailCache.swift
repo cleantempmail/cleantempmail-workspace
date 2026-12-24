@@ -12,7 +12,7 @@ public actor MailCache {
         self.limit = limit
     }
 
-    public enum Kind: String, Sendable { case list, thread, html, sidebar, avatar }
+    public enum Kind: String, Sendable { case list, thread, sides, html, sidebar, avatar }
 
     private func file(_ kind: Kind, _ key: String) -> URL {
         let name = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()

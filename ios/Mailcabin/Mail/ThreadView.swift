@@ -10,6 +10,7 @@ struct ThreadView: View {
     @Environment(AppModel.self) private var app
     @State private var model: ThreadModel?
     @State private var choosing: ThreadChoice?
+    @State private var newRule: MailRule?
 
     private var row: MailThread? { mail.list.threads.first { $0.id == threadID } }
 
@@ -17,8 +18,8 @@ struct ThreadView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if let model {
-                    ThreadContent(mail: mail, model: model, labels: labels, compose: reply, compose1: compose)
-                        .onChange(of: model.detail?.messages.count) { old, new in
+                    ThreadContent(mail: mail, model: model, labels: labels, compose: reply, compose1: compose, block: block, makeRule: { newRule = MailRule(like: $0) })
+                        .onChange(of: model.detail == nil ? nil : model.visible.count) { old, new in
                             // 长会话打开时直接看到最后一封
                             if old == nil, let new, new > 1, let last = model.last { proxy.scrollTo(last.id, anchor: .top) }
                         }
@@ -45,16 +46,23 @@ struct ThreadView: View {
             }
         }
         .threadChoice($choosing, mail: mail, folder: folder) { if row == nil { close() } }
-        .refreshable { await model?.load() }
+        .refreshable { await load() }
+        .sheet(item: $newRule) { RuleEditor(rule: $0, mail: mail) }
         .task {
-            let model = model ?? ThreadModel(id: threadID, trash: folder == .trash, app: app)
+            let model = model ?? ThreadModel(id: threadID, trash: folder == .trash, side: folder.side, app: app)
             self.model = model
-            if await model.load() { mail.opened(threadID) }
+            await load()
         }
         // 列表刷新后这个会话有了新邮件：接着显示出来
         .onChange(of: row?.date) { old, new in
-            if let old, let new, new > old { Task { if await model?.load() == true { mail.opened(threadID) } } }
+            if let old, let new, new > old { Task { await load() } }
         }
+    }
+
+    private func load() async {
+        guard let model, await model.load() else { return }
+        if model.side == .received { mail.opened(threadID) }
+        if folder != .trash, let detail = model.detail { mail.list.learn(detail) }
     }
 
     private var labels: [MailLabel] {
@@ -67,6 +75,11 @@ struct ThreadView: View {
         withAnimation { mail.perform(action, on: ids) }
     }
 
+    private func block(_ pattern: String) {
+        close()
+        withAnimation { mail.block(pattern, thread: threadID) }
+    }
+
     private func reply(_ message: MailMessage, _ mode: ReplyMode) { compose(.reply(message, mode)) }
 }
 
@@ -76,23 +89,82 @@ private struct ThreadContent: View {
     let labels: [MailLabel]
     let compose: (MailMessage, ReplyMode) -> Void
     let compose1: (ComposeRequest) -> Void
+    let block: (String) -> Void
+    let makeRule: (MailMessage) -> Void
+    @State private var peeking: MailMessage?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
             if let detail = model.detail {
                 ThreadHeader(subject: model.subject, labels: labels, offline: model.offline)
                 if let summary = model.summary { AssistCard(title: "AI 总结", state: summary, close: model.closeSummary) }
-                if let subscription = model.subscription { SubscriptionBanner(message: subscription, toasts: mail.toasts) }
-                ForEach(detail.messages) { message in
-                    MessageCard(model: model, message: message, remoteImages: mail.app.remoteImages, reply: { compose(message, $0) }, write: compose1)
+                if model.side == .received, let subscription = model.subscription { SubscriptionBanner(message: subscription, toasts: mail.toasts) }
+                if model.side == .received { ForEach(detail.opening) { sent in OtherSideLine(message: sent, opening: true) { peeking = sent } } }
+                ForEach(model.visible) { message in
+                    MessageCard(model: model, message: message, mail: mail, reply: { compose(message, $0) }, write: compose1, block: block, makeRule: { makeRule(message) })
                         .id(message.id)
+                    ForEach(detail.answers(to: message)) { answer in OtherSideLine(message: answer, opening: false) { peeking = answer } }
                 }
             }
+        }
+        .sheet(item: $peeking) { message in
+            MessagePeek(model: model, message: message, mail: mail)
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 24)
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// 另一边的邮件只留一行：收到的邮件下面是「已回复」，发出的邮件下面是「对方已回复」。内容不混在一起，点开单独看
+private struct OtherSideLine: View {
+    let message: MailMessage
+    /// 自己先发出、对方才回的那封
+    let opening: Bool
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 6) {
+                Image(systemName: opening ? "paperplane.fill" : "arrowshape.turn.up.left.fill").font(.caption)
+                Text(title).lineLimit(1)
+                Text(message.date, format: .listDate)
+                if !message.isSent, !message.isRead { Circle().fill(.tint).frame(width: 8, height: 8).accessibilityLabel("未读") }
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 4)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var title: String {
+        if opening { return String(localized: "你先发出的邮件") }
+        return message.isSent ? String(localized: "已回复") : String(localized: "\(message.sender.display) 已回复")
+    }
+}
+
+/// 单独看另一边的一封
+private struct MessagePeek: View {
+    let model: ThreadModel
+    let message: MailMessage
+    let mail: MailModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView { MessageCard(model: model, message: message, mail: mail, alwaysOpen: true).padding(16) }
+                .background(Color(.systemGroupedBackground))
+                .navigationTitle(message.isSent ? "我发出的" : "收到的回复")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .task { if await model.markRead(message.id) { await mail.refreshStats() } }
     }
 }
 

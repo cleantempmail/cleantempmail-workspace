@@ -390,6 +390,91 @@ struct FakeCloudflareTests {
         #expect(try await box.threads(.trash).threads.isEmpty)
     }
 
+    @Test("收到的和回复的分开：各看各的，删一边不影响另一边，可以撤销") func sides() async throws {
+        try await fake.control("__reset")
+        try await fake.control("__set", json: ["free": false])
+        let box = try await open().mailbox
+        try await fake.control("__deliver", ["from": "jack@friend.test", "name": "Jack", "subject": "你好", "text": "在吗"])
+        let first = try #require(try await box.threads().threads.first)
+        #expect(!first.isMixed)
+        let original = try #require(try await box.thread(first.id).messages.first)
+        var reply = ReplyBuilder.build(original, mode: .reply, quoteBody: "").mail
+        (reply.html, reply.text) = ("<p>哈哈</p>", "哈哈")
+        _ = try await box.send(reply, draft: "side-1")
+
+        let row = try #require(try await box.threads().threads.first)
+        #expect(row.isMixed && row.lastFolder == "sent", "服务端给的是整个会话的最新一封")
+        let detail = try await box.thread(first.id)
+        #expect(detail.messages(for: .received).map(\.snippet) == ["在吗"] && detail.messages(for: .sent).count == 1)
+        #expect(detail.answers(to: original).map(\.isSent) == [true] && detail.opening.isEmpty)
+        let sides = ThreadSides(detail, version: row.version)
+        #expect(sides.isAnswered)
+        let inbox = row.showing(.received, sides)
+        #expect(inbox.snippet == "在吗" && inbox.count == 1 && inbox.senderAddress == "jack@friend.test" && inbox.date == original.date)
+        #expect(row.showing(.received, nil).snippet == "", "没算好之前不显示自己写的话")
+        #expect(row.showing(.sent, sides).snippet.hasPrefix("哈哈") && row.showing(.sent, sides).title(sentView: true) == "Jack", "收件人显示来信上的名字")
+
+        // 收件箱里删掉，「已发送」还在；撤销后回来
+        let removed = try await box.trash(thread: first.id, side: .received)
+        #expect(removed == [original.id])
+        #expect(try await box.threads().threads.isEmpty)
+        #expect(try await box.threads(.sent).threads.count == 1)
+        #expect(try await box.thread(first.id).messages.map(\.isSent) == [true])
+        try await box.restore(messages: removed)
+        #expect(try await box.threads().threads.count == 1)
+        // 反过来也一样
+        _ = try await box.trash(thread: first.id, side: .sent)
+        #expect(try await box.threads(.sent).threads.isEmpty)
+        #expect(try await box.threads().threads.first?.snippet == "在吗")
+    }
+
+    @Test("收信规则：保存后原样读回；新来信自动打标签、归档；关掉后不再处理") func rules() async throws {
+        try await fake.control("__reset")
+        let box = try await open().mailbox
+        let label = MailLabel(name: "开发", color: "#2f7bff")
+        try await box.save(label)
+        var rule = MailRule(name: "GitHub", conditions: [.init(.from, .ends, "@github.test"), .init(.subject, .excludes, "安全")])
+        rule.labels = [label.id]
+        rule.flags = [.archive, .read]
+        try await box.save(rule)
+        #expect(try await box.rules() == [rule])
+
+        try await fake.control("__deliver", ["from": "bot@github.test", "subject": "Run failed"])
+        try await fake.control("__deliver", ["from": "bot@github.test", "subject": "安全提醒"])
+        let archived = try #require(try await box.threads(.archive).threads.first)
+        #expect(archived.subject == "Run failed" && archived.labels == [label.id] && !archived.isUnread)
+        #expect(try await box.threads().threads.map(\.subject) == ["安全提醒"], "排除条件生效，照常进收件箱")
+        #expect(try await box.rules().first?.hits == 1)
+
+        rule.enabled = false
+        try await box.save(rule)
+        try await fake.control("__deliver", ["from": "bot@github.test", "subject": "Run fixed"])
+        #expect(try await box.threads().threads.contains { $0.subject == "Run fixed" })
+        try await box.deleteRule(rule.id)
+        #expect(try await box.rules().isEmpty)
+    }
+
+    @Test("屏蔽：单个地址和整个域名都进垃圾邮件；解除后恢复正常") func blocking() async throws {
+        try await fake.control("__reset")
+        let box = try await open().mailbox
+        try await box.block("ads+news@shop.test")
+        try await box.block("@spam.test")
+        #expect(Set(try await box.blocked().map(\.pattern)) == ["ads+news@shop.test", "@spam.test"])
+        try await box.unblock("ads+news@shop.test")
+        try await box.block("ads@shop.test")
+        for (from, subject) in [("ads@shop.test", "促销"), ("any@spam.test", "中奖"), ("service@shop.test", "订单")] { try await fake.control("__deliver", ["from": from, "subject": subject]) }
+        #expect(Set(try await box.threads(.spam).threads.map(\.subject)) == ["促销", "中奖"])
+        #expect(try await box.threads().threads.map(\.subject) == ["订单"])
+
+        try await box.block("@spam.test", action: .reject)
+        #expect(try await box.blocked().first { $0.pattern == "@spam.test" }?.action == .reject)
+        try await box.unblock("@spam.test")
+        try await box.unblock("ads@shop.test")
+        #expect(try await box.blocked().isEmpty)
+        try await fake.control("__deliver", ["from": "any@spam.test", "subject": "解除后"])
+        #expect(try await box.threads().threads.contains { $0.subject == "解除后" })
+    }
+
     @Test("名字和签名、联系人；正文图片接口只能取图片") func directory() async throws {
         try await fake.control("__reset")
         let box = try await open().mailbox

@@ -16,7 +16,7 @@ struct AvatarView: View {
                 Image(uiImage: brand).resizable().scaledToFit().frame(width: size * 0.62, height: size * 0.62)
                 Circle().stroke(.quaternary, lineWidth: 1)
             } else {
-                Circle().fill(LinearGradient(colors: [Color(red: 0.65, green: 0.68, blue: 0.74), Color(red: 0.51, green: 0.53, blue: 0.59)], startPoint: .top, endPoint: .bottom))
+                Circle().fill(LinearGradient(colors: [Self.top, Self.bottom], startPoint: .top, endPoint: .bottom))
                 Text(initial).font(.system(size: size * 0.44, weight: .medium, design: .rounded)).foregroundStyle(.white)
             }
         }
@@ -25,6 +25,16 @@ struct AvatarView: View {
         .task(id: verified ? person.address : "") {
             brand = verified ? await AvatarLoader.shared.image(for: person.address, app: app) : nil
         }
+    }
+
+    // 和系统通讯录一样的灰，深色模式下压暗一些
+    private static let top = tone(light: (0.65, 0.68, 0.74), dark: (0.47, 0.49, 0.54))
+    private static let bottom = tone(light: (0.51, 0.53, 0.59), dark: (0.34, 0.36, 0.40))
+    private static func tone(light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
     }
 
     private var initial: String {
