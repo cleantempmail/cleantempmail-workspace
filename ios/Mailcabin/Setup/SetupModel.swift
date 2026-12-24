@@ -38,6 +38,16 @@ final class SetupModel {
 
     init(app: AppModel) { self.app = app }
 
+    #if DEBUG
+    /// 商店截图：开通完成的样子
+    init(app: AppModel, finished zone: CloudflareZone) {
+        self.app = app
+        page = .working(zone)
+        steps = [.build: .done, .receive: .done, .live: .running]
+        canEnter = true
+    }
+    #endif
+
     private var api: CloudflareAPI? {
         session.map { session in CloudflareAPI(base: app.config.services.cloudflareAPI, http: app.http) { try await session.accessToken() } }
     }

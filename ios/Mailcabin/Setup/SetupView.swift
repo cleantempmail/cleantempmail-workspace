@@ -16,7 +16,7 @@ struct SetupView: View {
     }
 }
 
-private struct SetupPageView: View {
+struct SetupPageView: View {
     let setup: SetupModel
 
     var body: some View {
@@ -110,6 +110,7 @@ private struct WelcomeView: View {
             .multilineTextAlignment(.center)
             .padding(24)
             .frame(maxWidth: 560)
+            .overlay(alignment: .bottom) { Link("隐私政策", destination: HelpPage.privacy.url).font(.footnote).foregroundStyle(.secondary).padding(.bottom, -6) }
         }
         // 看不懂当前语言的人也认得出：中文界面写 English，英文界面写 中文
         .toolbar {

@@ -656,3 +656,8 @@
 "语言" = "Language";
 "通常几分钟，偶尔要几个小时。不用等在这里，关掉应用也可以。这期间写的邮件，验证通过后会自动发出。" = "This usually takes a few minutes, sometimes a few hours. You don’t need to wait here, and you can close the app. Emails you write in the meantime send automatically once it’s done.";
 "重新连接 Resend" = "Reconnect Resend";
+"关于" = "About";
+"帮助和支持" = "Help & Support";
+"隐私政策" = "Privacy Policy";
+"开源许可" = "Open Source Licenses";
+"Mailcabin 是独立开发的应用，和 Cloudflare、Resend 没有隶属关系。" = "Mailcabin is an independent app and isn’t affiliated with Cloudflare or Resend.";
