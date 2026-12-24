@@ -15,7 +15,6 @@
 "AI 总结" = "Summarize with AI";
 "AI 起草回复" = "Draft Reply with AI";
 "Cloudflare 令牌" = "Cloudflare Token";
-"Cloudflare 免费账户只能发给你验证过的地址。Resend 是另一个发信服务，免费版每天可以发 100 封给任何人。点同意后自动配好，写好的邮件不会丢。" = "A free Cloudflare account can only send to addresses you have verified. Resend is another sending service, and its free plan sends up to 100 emails a day to anyone. Tap Allow and everything is set up for you. The email you’re writing won’t be lost.";
 "Cloudflare 授权的权限不够，请重新授权并保持所有选项勾选。" = "The Cloudflare authorization doesn’t include enough permissions. Authorize again and keep every option selected.";
 "Cloudflare 收信时会给每封邮件打分，达到这个分数就进垃圾邮件。不确定就留空。" = "Cloudflare scores every incoming email. Mail that reaches this score goes to Spam. Leave it empty if you’re not sure.";
 "Cloudflare 暂时出了问题，请过一会儿重试。" = "Cloudflare is having a problem. Try again in a moment.";
@@ -236,7 +235,6 @@
 "已经发出，来不及撤销了" = "It’s already been sent, so it can’t be undone";
 "已经是最新的。" = "You’re up to date.";
 "已经登录了一个邮箱" = "You’re Already Signed In";
-"已经配好，Resend 还在验证你的域名。过几分钟再点发送就可以了。" = "Everything is set up, and Resend is still verifying your domain. Tap Send again in a few minutes.";
 "已退订 %@" = "Unsubscribed from %@";
 "已送达" = "Delivered";
 "平时用的服务发不出去时，自动改用 %@。" = "When the usual service can’t send, %@ takes over automatically.";
@@ -364,7 +362,6 @@
 "正在开通" = "Setting Up";
 "正在恢复域名原来的收信设置…" = "Restoring the domain’s previous mail settings…";
 "正在等 %@ 生效，生效后邮件会自动进来。" = "Waiting for %@ to go live. Mail will then arrive automatically.";
-"正在配置并等待 Resend 验证，通常要几分钟。" = "Setting up and waiting for Resend to verify. This usually takes a few minutes.";
 "正在验证，点这里刷新" = "Verifying. Tap to refresh";
 "正常" = "OK";
 "正文" = "Body";
@@ -645,3 +642,17 @@
 "这是用来登录另一台手机的。请扫网页版登录页上的二维码" = "This one is for signing in another phone. Scan the QR code on the web sign-in page";
 "这是用来登录网页版的。请扫「设置 → 登录设备」里的二维码" = "This one is for signing in on the web. Scan the QR code in Settings → Devices";
 "邮箱网址" = "Mailbox";
+"Cloudflare 免费账户只能发给你验证过的地址。Resend 是另一个发信服务，免费版每天可以发 100 封给任何人。" = "A free Cloudflare account can only send to addresses you’ve verified. Resend is a separate sending service. Its free plan sends up to 100 emails a day to anyone.";
+"Resend 已经配好，可以发给任何人了" = "Resend is ready. You can now send to anyone";
+"Resend 正在验证你的域名，通过后自动发出。在「定时发送」里可以看到。" = "Resend is verifying your domain. Your email will send automatically once it’s done. You can see it in Scheduled.";
+"Resend 验证好你的域名后，这封邮件会自动发出" = "This email will send automatically once Resend verifies your domain";
+"正在写入域名记录" = "Adding domain records";
+"正在连接 Resend" = "Connecting Resend";
+"正在连接 Resend，配好后自动发出这封邮件" = "Connecting Resend. Your email will send automatically";
+"点同意后就不用管了，剩下的在后台自动配好。" = "Once you approve, the rest is set up in the background.";
+"点同意后就不用管了，剩下的在后台自动配好，这封邮件也会自动发出。" = "Once you approve, the rest is set up in the background and this email sends by itself.";
+"等 Resend 验证域名" = "Waiting for Resend to verify your domain";
+"等待验证" = "Waiting";
+"语言" = "Language";
+"通常几分钟，偶尔要几个小时。不用等在这里，关掉应用也可以。这期间写的邮件，验证通过后会自动发出。" = "This usually takes a few minutes, sometimes a few hours. You don’t need to wait here, and you can close the app. Emails you write in the meantime send automatically once it’s done.";
+"重新连接 Resend" = "Reconnect Resend";

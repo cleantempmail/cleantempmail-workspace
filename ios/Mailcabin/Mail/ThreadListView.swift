@@ -377,11 +377,11 @@ extension FormatStyle where Self == ListDateStyle {
 struct ListDateStyle: FormatStyle {
     func format(_ date: Date) -> String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return date.formatted(.dateTime.hour().minute()) }
+        if calendar.isDateInToday(date) { return date.formatted(.dateTime.hour().minute().locale(.app)) }
         if calendar.isDateInYesterday(date) { return String(localized: "昨天") }
         let days = calendar.dateComponents([.day], from: date, to: .now).day ?? 99
-        if (0..<6).contains(days) { return date.formatted(.dateTime.weekday(.abbreviated)) }
-        if calendar.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month().day()) }
-        return date.formatted(.dateTime.year(.twoDigits).month(.defaultDigits).day())
+        if (0..<6).contains(days) { return date.formatted(.dateTime.weekday(.abbreviated).locale(.app)) }
+        if calendar.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month().day().locale(.app)) }
+        return date.formatted(.dateTime.year(.twoDigits).month(.defaultDigits).day().locale(.app))
     }
 }

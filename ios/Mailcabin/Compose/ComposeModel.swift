@@ -261,11 +261,17 @@ final class ComposeModel {
         do {
             // 先存草稿：撤销或发送失败时内容还在
             try await app.call { try await $0.save(content, draft: id) }
-            let result = try await app.call { try await $0.send(content, draft: id, at: date, hold: undoSeconds > 0 ? undoSeconds : nil) }
             UserDefaults.standard.set(from, forKey: "lastFrom")
             onServer = true
-            mail.draftsChanged()
             let outbox = Outbox(mail: mail, content: content, draftID: id, reopen: reopen)
+            // 刚授权 Resend，还在写域名记录（几秒）：不让用户等，写信页先关掉
+            if app.resend.isConfiguring(domain) {
+                mail.draftsChanged()
+                outbox.whenConfigured(domain, at: date)
+                return true
+            }
+            let result = try await app.call { try await $0.send(content, draft: id, at: date, hold: undoSeconds > 0 ? undoSeconds : nil) }
+            mail.draftsChanged()
             if let date, let scheduled = result.scheduled { outbox.scheduled(scheduled, date) } else if let held = result.held { outbox.countdown(held, seconds: undoSeconds) } else { outbox.finished(result) }
             return true
         } catch {
@@ -298,6 +304,22 @@ struct Outbox {
         }
     }
 
+    func whenConfigured(_ domain: String, at date: Date?) {
+        let app = mail.app
+        let job = Task {
+            do {
+                try await app.resend.configured(domain)
+                guard !Task.isCancelled else { return }
+                let result = try await app.call { [content, draftID] in try await $0.send(content, draft: draftID, at: date) }
+                if let date, let id = result.scheduled { scheduled(id, date) } else { finished(result) }
+            } catch { if !Task.isCancelled { failed(error) } }
+        }
+        mail.toasts.show(String(localized: "正在连接 Resend，配好后自动发出这封邮件"), .progress, seconds: 60, button: String(localized: "撤销")) {
+            job.cancel()
+            reopen(.resume(content, draft: draftID))
+        }
+    }
+
     func scheduled(_ id: String, _ date: Date) {
         mail.toasts.show(String(localized: "已安排在 \(date.formatted(.relativeDay)) 发送"), .success, seconds: 6, button: String(localized: "撤销")) { cancel(id) }
     }
@@ -313,6 +335,10 @@ struct Outbox {
     }
 
     func finished(_ result: MailboxClient.SendResult) {
+        if result.waiting == true {
+            mail.toasts.show(String(localized: "Resend 正在验证你的域名，通过后自动发出。在「定时发送」里可以看到。"), .info, seconds: 8)
+            return mail.draftsChanged()
+        }
         mail.toasts.show(result.warning ?? result.via ?? String(localized: "已发送"), result.warning == nil ? .success : .info)
         mail.draftsChanged()
         Task { await mail.list.reload() }

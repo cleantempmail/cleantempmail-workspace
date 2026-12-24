@@ -126,6 +126,8 @@ public struct MailMember: Codable, Sendable, Identifiable, Hashable {
 
 public struct MailboxSettings: Codable, Sendable, Equatable {
     public var resendConfigured: Bool?
+    /// 保存的密钥只能发信：再接一个域名要重新授权
+    public var resendSendOnly: Bool?
     public var trustedSenders: [String]
     public var spamScore: String?
     public var aiSpam: Bool?

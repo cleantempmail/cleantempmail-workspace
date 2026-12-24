@@ -11,6 +11,9 @@ struct MailcabinApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                // 换语言时整个界面重新画一遍
+                .id(LanguageSwitch.shared.code)
+                .environment(\.locale, .app)
                 .environment(delegate.model)
                 .environment(toasts)
                 .preferredColorScheme(appearance.scheme)
@@ -44,6 +47,8 @@ struct RootView: View {
                 main
                 #endif
             }
+            // 上次没做完的 Resend 连接，接着做
+            .task { model.resend.resume() }
             .alert("登录已失效", isPresented: Binding(get: { model.loginExpired }, set: { _ in })) {
                 Button("重新登录") { Task { await model.disconnect() } }
             } message: {

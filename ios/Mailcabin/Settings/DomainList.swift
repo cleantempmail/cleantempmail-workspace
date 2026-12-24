@@ -86,9 +86,13 @@ struct DomainDetail: View {
                     } else {
                         LabeledContent("发信", value: SendProvider(rawValue: domain.send_provider)?.title ?? String(localized: "没有开通"))
                     }
-                    if domain.send_status == "pending" { LabeledContent("状态") { Button("正在验证，点这里刷新") { run { try await $0.refreshSending(domain: name) } }.disabled(working) } }
+                    if let stage = app.resend.stages[name] {
+                        ResendStageRow(stage: stage) { connecting = true }
+                    } else if domain.send_status == "pending" { LabeledContent("状态") { Button("正在验证，点这里刷新") { run { try await $0.refreshSending(domain: name) } }.disabled(working) } }
                 } footer: {
-                    if let detail = domain.send_detail, domain.send_status != "active" { Text(ServerText.shown(detail)) }
+                    if let stage = app.resend.stages[name] {
+                        if stage == .configuring || stage == .verifying { ResendStageRow.footer }
+                    } else if let detail = domain.send_detail, domain.send_status != "active" { Text(ServerText.shown(detail)) }
                 }
                 if mail.isAdmin, let other = domain.otherProvider {
                     Section {
@@ -119,14 +123,14 @@ struct DomainDetail: View {
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
         .errorAlert($error)
-        .sheet(isPresented: $connecting, onDismiss: { Task { await mail.refreshDomains() } }) { ConnectResendView(domain: name) {}.presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $connecting, onDismiss: { Task { await mail.refreshDomains() } }) { ConnectResendView(domain: name).presentationDetents([.medium, .large]) }
     }
 
     private func choose(_ provider: SendProvider) {
         guard provider.rawValue != domain?.send_provider else { return }
         Task {
             // 还没有 Resend 密钥：能授权就走授权，不让人去找密钥
-            if provider == .resend, app.config.canOpenMailbox, (try? await app.call { try await $0.settings() })?.resendConfigured == false { return connecting = true }
+            if provider == .resend, app.config.canOpenMailbox, let settings = try? await app.call({ try await $0.settings() }), settings.resendConfigured == false || settings.resendSendOnly == true { return connecting = true }
             run {
                 let steps = try await $0.setSending(domain: name, provider: provider)
                 if let failed = steps.last(where: { !$0.ok }) { throw MailboxError(status: 400, message: failed.detail ?? failed.step, code: nil) }

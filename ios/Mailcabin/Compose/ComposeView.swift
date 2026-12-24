@@ -80,9 +80,9 @@ private struct ComposeForm: View {
             Button("仍然发送") { Task { await send() } }
         }
         .sheet(isPresented: $scheduling) { TimePickerSheet(title: "定时发送", kind: .send, confirm: "安排发送") { date in Task { await send(at: date) } } }
-        // 免费账户第一次发信：连接 Resend 后自动把这封信发出去
+        // 免费账户第一次发信：授权完写信页就关掉，配好后自动把这封信发出去
         .sheet(isPresented: $connecting) {
-            ConnectResendView(domain: model.domain) { Task { await send() } }.presentationDetents([.medium, .large])
+            ConnectResendView(domain: model.domain, sending: true) { Task { await send() } }.presentationDetents([.medium, .large])
         }
         .onChange(of: model.subject) { model.changed() }
         .onChange(of: model.localPart) { model.senderChanged() }
@@ -111,7 +111,7 @@ private struct ComposeForm: View {
     private func check() -> Bool {
         model.error = model.problem()
         guard model.error == nil else { return false }
-        if app.account?.canSendToAnyone != true {
+        if app.account?.canSendToAnyone != true, !app.resend.isConfiguring(model.domain) {
             connecting = true
             return false
         }

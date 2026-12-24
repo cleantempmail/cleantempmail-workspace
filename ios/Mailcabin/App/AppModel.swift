@@ -30,11 +30,12 @@ final class AppModel {
         self.config = config
         forgetPreviousInstall()
         account = store.mailbox.load()
+        store.language = LanguageSwitch.shared.code
         MailboxClient.device = "\(UIDevice.current.model); \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
     }
 
     /// 界面用的是中文还是英文
-    nonisolated static var inChinese: Bool { Bundle.main.preferredLocalizations.first?.hasPrefix("zh") ?? true }
+    static var inChinese: Bool { LanguageSwitch.shared.code.hasPrefix("zh") }
 
     /// 删除应用时 iOS 不会清除钥匙串。重装后第一次打开先清掉旧的登录，和用户以为的「删了就退出了」一致。
     /// 手机重启后还没解锁时读不到设置，这时不能误判成刚安装
@@ -42,6 +43,7 @@ final class AppModel {
         guard UIApplication.shared.isProtectedDataAvailable, !UserDefaults.standard.bool(forKey: "installed") else { return }
         store.mailbox.delete()
         cloudflareItem.delete()
+        KeychainItem<[ResendJob]>(service: "mailcabin", account: "resend-jobs").delete()
         UserDefaults.standard.set(true, forKey: "installed")
     }
 
@@ -135,6 +137,7 @@ final class AppModel {
     }
 
     private func forget() {
+        resend.cancelAll()
         store.mailbox.delete()
         cloudflareItem.delete()
         cloudflare = nil
@@ -206,7 +209,7 @@ final class AppModel {
         await session?.revoke()
     }
 
-    private func authorize(_ provider: OAuthProvider, _ authenticate: Authenticate) async throws -> OAuthTokens {
+    func authorize(_ provider: OAuthProvider, _ authenticate: Authenticate) async throws -> OAuthTokens {
         let client = OAuthClient(provider: provider, http: http)
         let request = client.newRequest()
         return try await client.finish(request, callback: authenticate(request.url, provider.callbackScheme))
@@ -214,35 +217,14 @@ final class AppModel {
 
     // MARK: 发信
 
-    /// 连接 Resend：授权 → 自动配好 → 撤销授权，只在邮箱里留一个只能发信的密钥
-    func connectResend(domain: String, _ authenticate: Authenticate) async throws -> ResendConnector.Outcome {
-        let connector = ResendConnector(services: config.services, http: http)
-        let clientID: String
-        if let saved = UserDefaults.standard.string(forKey: "resendClient") {
-            clientID = saved
-        } else {
-            clientID = try await connector.register(redirectURI: config.resendRedirect)
-            UserDefaults.standard.set(clientID, forKey: "resendClient")
-        }
-        let provider = connector.provider(clientID: clientID, redirectURI: config.resendRedirect)
-        let resend = OAuthSession(client: OAuthClient(provider: provider, http: http), tokens: try await authorize(provider, authenticate))
-        // 写域名记录要用 Cloudflare 授权；已经过期就再授权一次
-        var cloudflare = try? await cloudflareSession()?.accessToken()
-        if cloudflare == nil { cloudflare = try await authorizeCloudflare(authenticate).accessToken() }
-        let token = cloudflare!
-        do {
-            let outcome = try await call { try await connector.connect(domain: domain, mailbox: $0, resend: resend, cloudflare: token) }
-            await resend.revoke()
-            if var account {
-                account.canSendToAnyone = true
-                store.mailbox.save(account)
-                self.account = account
-            }
-            return outcome
-        } catch {
-            await resend.revoke()
-            throw error
-        }
+    /// 在后台连接 Resend
+    @ObservationIgnored private(set) lazy var resend = ResendSetup(app: self)
+
+    func canNowSendToAnyone() {
+        guard var account, !account.canSendToAnyone else { return }
+        account.canSendToAnyone = true
+        store.mailbox.save(account)
+        self.account = account
     }
 
     // MARK: 通知

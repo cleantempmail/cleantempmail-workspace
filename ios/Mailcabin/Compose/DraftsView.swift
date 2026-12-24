@@ -61,10 +61,10 @@ struct ScheduledView: View {
             ErrorText(message: error)
             ForEach(items ?? []) { item in
                 VStack(alignment: .leading, spacing: 8) {
-                    Button { chosen = item } label: { OutgoingRow(mail: item.mail, detail: Text(item.date, format: .relativeDay)) }
+                    Button { chosen = item } label: { OutgoingRow(mail: item.mail, detail: item.waiting ? Text("等待验证") : Text(item.date, format: .relativeDay)) }
                         .buttonStyle(.plain)
-                        .confirmationDialog("这封邮件将在 \(item.date.formatted(.relativeDay)) 发送", isPresented: Binding(get: { chosen?.id == item.id }, set: { if !$0 { chosen = nil } }), titleVisibility: .visible) {
-                            if item.status == "pending" { Button("立即发送") { Task { await sendNow(item) } } }
+                        .confirmationDialog(item.waiting ? "Resend 验证好你的域名后，这封邮件会自动发出" : "这封邮件将在 \(item.date.formatted(.relativeDay)) 发送", isPresented: Binding(get: { chosen?.id == item.id }, set: { if !$0 { chosen = nil } }), titleVisibility: .visible) {
+                            if item.status == "pending", !item.waiting { Button("立即发送") { Task { await sendNow(item) } } }
                             Button("取消并编辑") { Task { await cancel(item, editing: true) } }
                             Button("取消发送", role: .destructive) { Task { await cancel(item, editing: false) } }
                         }
@@ -84,7 +84,7 @@ struct ScheduledView: View {
                 ContentUnavailableView("没有定时发送的邮件", systemImage: "calendar.badge.clock", description: Text("写信时点键盘上方的日历按钮，可以选择发送时间。"))
             } else if items == nil, error == nil { ProgressView() }
         }
-        .navigationTitle("定时发送")
+        .navigationTitle(Text("folder.scheduled"))
         .refreshable { await load() }
         .task(id: mail.draftsVersion) { await load() }
     }
@@ -124,7 +124,9 @@ struct ScheduledView: View {
                 try? await $0.deleteDraft(draft)
                 return result
             }
-            mail.toasts.show(result.warning ?? String(localized: "已发送"), result.warning == nil ? .success : .info)
+            if result.waiting == true { mail.toasts.show(String(localized: "Resend 正在验证你的域名，通过后自动发出。在「定时发送」里可以看到。"), .info, seconds: 8) } else {
+                mail.toasts.show(result.warning ?? String(localized: "已发送"), result.warning == nil ? .success : .info)
+            }
         } catch { mail.toasts.show(String(localized: "没有发出去，邮件在草稿里：\(SetupModel.explain(error))"), .error, seconds: 8) }
         mail.draftsChanged()
     }

@@ -104,7 +104,7 @@ private struct MessageDetails: View {
             if !message.cc.isEmpty { row("抄送", message.cc.map(\.address).joined(separator: "\n")) }
             if !message.bcc.isEmpty { row("密送", message.bcc.map(\.address).joined(separator: "\n")) }
             if let replyTo = message.replyTo, replyTo != message.sender.address { row("回复到", replyTo) }
-            row("时间", message.date.formatted(date: .long, time: .shortened))
+            row("时间", message.date.formatted(Date.FormatStyle(date: .long, time: .shortened, locale: .app)))
             if let v = message.verification, v.spf != nil || v.dkim != nil || v.dmarc != nil {
                 row("验证", "SPF \(v.spf ?? "—") · DKIM \(v.dkim ?? "—") · DMARC \(v.dmarc ?? "—")")
             }

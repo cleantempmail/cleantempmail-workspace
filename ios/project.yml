@@ -10,7 +10,7 @@ configFiles: { Debug: Config/Debug.xcconfig, Release: Config/Release.xcconfig }
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.6.1"
+    MARKETING_VERSION: "0.7.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -56,6 +56,8 @@ targets:
         NSFaceIDUsageDescription: 打开应用或登录网页版时，用面容 ID 确认是你本人
         NSCameraUsageDescription: 扫描登录二维码，拍照片或扫描文件作为附件
         CFBundleLocalizations: [zh-Hans, en]
+        # 手机是其他语言时显示英文（代码里的原文是中文，不设的话会显示中文）
+        CFBundleDevelopmentRegion: en
         CFBundleURLTypes:
           - { CFBundleURLName: $(APP_BUNDLE_ID), CFBundleURLSchemes: [mailcabin] }
         # 只放行本机地址（http://127.0.0.1），用于连接本地的假 Cloudflare；其他地址仍然必须 https
