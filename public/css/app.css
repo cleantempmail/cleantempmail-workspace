@@ -1,4 +1,4 @@
-/* CleanTempMail Workspace —— 设计系统 */
+/* Mailcabin —— 设计系统 */
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -209,10 +209,9 @@ code { font: 12.5px var(--mono); background: var(--hover); padding: 1px 6px; bor
 
 /* 品牌 */
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none !important; }
-.brand-logo { width: 30px; height: 30px; border-radius: 8px; box-shadow: 0 1px 3px rgba(16, 24, 40, .12); }
+.brand-logo { width: 32px; height: 32px; border-radius: 7.5px; box-shadow: 0 1px 3px rgba(16, 24, 40, .12); }
 .brand-text { display: flex; flex-direction: column; line-height: 1.1; }
-.brand-text b { font-size: 15px; letter-spacing: -.01em; font-weight: 700; }
-.brand-ws { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent-text); margin-top: 2px; }
+.brand-text b { font-size: 18px; letter-spacing: -.02em; font-weight: 700; }
 
 /* ---------- 布局 ---------- */
 .boot, .fatal { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 8px; color: var(--muted); }
@@ -695,8 +694,8 @@ code { font: 12.5px var(--mono); background: var(--hover); padding: 1px 6px; bor
 }
 .auth-hero::after { content: ""; position: absolute; inset: 0; background-image: radial-gradient(rgba(255, 255, 255, .12) 1px, transparent 1px); background-size: 22px 22px; mask-image: linear-gradient(180deg, transparent, #000 40%, transparent); pointer-events: none; }
 .auth-hero .brand { color: #fff; position: absolute; top: 36px; left: 56px; z-index: 1; }
-.auth-hero .brand-ws { color: #9fd0ff; }
-.auth-hero .brand-logo { box-shadow: 0 4px 14px rgba(0, 0, 0, .25); }
+.auth-hero .brand-text b { font-size: 21px; }
+.auth-hero .brand-logo { width: 38px; height: 38px; border-radius: 9px; box-shadow: 0 4px 14px rgba(0, 0, 0, .25); }
 .auth-hero h1 { margin: 0; font-size: 40px; line-height: 1.18; letter-spacing: -.03em; font-weight: 700; position: relative; z-index: 1; }
 .auth-points { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px; max-width: 660px; position: relative; z-index: 1; }
 .auth-points li { display: flex; gap: 14px; align-items: flex-start; }
@@ -1341,6 +1340,8 @@ html[lang="zh-CN"] :is(h1, h2, h3, .thread-subject, .list-title, .page-head h1) 
 .pw-form > *, .token-form > * { max-width: 460px; }
 .token-form .form-inline { margin-top: 2px; padding: 0; max-width: none; }
 .auth-card .forgot { margin: 8px 0 0; }
+.auth-card .forgot + .btn.block { margin-top: 14px; }
+.auth-card :is(.btn.block, .forgot) + .web-login { margin-top: 10px; }
 .reset-form .btn.sm { margin-top: 10px; }
 .att-card.missing { opacity: .75; }
 .att-card.missing .att-size { color: var(--err); }

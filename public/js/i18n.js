@@ -102,8 +102,8 @@ function translateTree(root) {
 }
 
 function translateTitle() {
-  // "(3) 收件箱 · CleanTempMail Workspace"
-  const m = document.title.match(/^(\(\d+\) )?(.*?)( · CleanTempMail Workspace)$/);
+  // "(3) 收件箱 · Mailcabin"
+  const m = document.title.match(/^(\(\d+\) )?(.*?)( · Mailcabin)$/);
   if (!m || !HAS_CJK.test(m[2])) return;
   const out = tr(m[2]);
   if (out !== null) document.title = `${m[1] ?? ""}${out}${m[3]}`;

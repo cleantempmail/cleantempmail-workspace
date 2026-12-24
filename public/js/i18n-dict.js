@@ -1,4 +1,4 @@
-// English UI dictionary for CleanTempMail Workspace (zh → en)
+// English UI dictionary for Mailcabin (zh → en)
 // Keys are the full trimmed text of a DOM text node or a title / placeholder / aria-label / data-placeholder value.
 // An empty-string value means the text node should be removed.
 export const EXACT = {
@@ -229,7 +229,7 @@ export const EXACT = {
   "地址管理": "Addresses",
   "域名管理": "Domains",
   "退出登录": "Sign out",
-  "CleanTempMail Workspace 收件箱": "CleanTempMail Workspace inbox",
+  "Mailcabin 收件箱": "Mailcabin inbox",
   "文件夹": "Folders",
   "新建标签": "New label",
   "域名与地址": "Domains & addresses",
@@ -612,7 +612,7 @@ export const EXACT = {
   "发到 sales@ 的邮件，回复时自动用 sales@ 发出": "Replies to mail sent to sales@ automatically go out from sales@",
   "数据在你自己的账户": "Your data stays in your account",
   "部署在你的 Cloudflare，邮件存在你的 D1 与 R2": "Deployed on your Cloudflare, with mail stored in your own D1 and R2",
-  "登录 Workspace": "Sign in to Workspace",
+  "登录 Mailcabin": "Sign in to Mailcabin",
   "管理员使用部署本应用的 Cloudflare 账户登录": "Admins sign in with the Cloudflare account this app is deployed on",
   "使用 Cloudflare 登录": "Sign in with Cloudflare",
   "本地开发模式：将跳过 OAuth": "Local development mode: OAuth will be skipped",

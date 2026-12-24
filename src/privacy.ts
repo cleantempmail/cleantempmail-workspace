@@ -191,7 +191,7 @@ export async function protectHtml(env: Env, doc: string, proxy: boolean): Promis
 }
 
 // ---------- 图片代理 ----------
-const PROXY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 (via CleanTempMail ImageProxy)";
+const PROXY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 (via Mailcabin ImageProxy)";
 const MAX_IMAGE = 15 * 1024 * 1024;
 
 export async function serveProxiedImage(env: Env, u: string | undefined, s: string | undefined, selfHost: string): Promise<Response> {

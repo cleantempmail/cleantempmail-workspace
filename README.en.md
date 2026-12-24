@@ -1,4 +1,4 @@
-# CleanTempMail Workspace
+# Mailcabin
 
 <img src="public/brand/logo.svg" width="64" alt="logo" />
 
