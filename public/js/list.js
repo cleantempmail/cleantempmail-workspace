@@ -126,7 +126,7 @@ export async function loadList({ reset = true, silent = false } = {}) {
     if (r.view === "drafts") {
       const [drafts, scheduled] = await Promise.all([api("/drafts"), api("/scheduled").catch(() => [])]);
       threads = [
-        ...scheduled.map((s) => ({ ...s.payload, scheduledId: s.id, send_at: s.send_at, status: s.status, error: s.error, isDraft: true, thread_id: "sched:" + s.id, updated_at: s.created_at })),
+        ...scheduled.map((s) => ({ ...s.payload, scheduledId: s.id, send_at: s.send_at, status: s.status, error: s.error, waiting: s.waiting, isDraft: true, thread_id: "sched:" + s.id, updated_at: s.created_at })),
         ...drafts.map((d) => ({ ...d, isDraft: true, thread_id: "draft:" + d.id })),
       ];
     } else {
@@ -257,7 +257,7 @@ function rowHtml(t, focusable, ctx) {
     return `<div class="row draft ${active ? "active" : ""}" data-tid="${esc(t.thread_id)}" ${sched ? `data-sched="${esc(t.scheduledId)}"` : `data-draft="${esc(t.id)}"`} role="listitem" ${tab}>
       <div class="row-lead">${sched ? `<span class="avatar sched">${icon("calendarClock")}</span>` : avatar("草", "draft", "", { brand: false })}</div>
       <div class="row-main">
-        <div class="row-top"><span class="row-from">${sched ? `<span class="sched-tag i18n ${t.status === "failed" ? "bad" : ""}">${t.status === "failed" ? "定时发送失败" : "定时 " + esc(fmtWhen(t.send_at))}</span>` : `<span class="draft-tag i18n">草稿</span>`}${to ? esc(to) : '<span class="i18n">（未填写收件人）</span>'}</span><time>${fmtListTime(t.updated_at)}</time></div>
+        <div class="row-top"><span class="row-from">${sched ? `<span class="sched-tag i18n ${t.status === "failed" ? "bad" : ""}">${t.status === "failed" ? "定时发送失败" : t.waiting ? "等待验证" : "定时 " + esc(fmtWhen(t.send_at))}</span>` : `<span class="draft-tag i18n">草稿</span>`}${to ? esc(to) : '<span class="i18n">（未填写收件人）</span>'}</span><time>${fmtListTime(t.updated_at)}</time></div>
         <div class="row-subject">${t.subject ? esc(t.subject) : '<span class="i18n">（无主题）</span>'}</div>
         <div class="row-bottom"><span class="row-snippet">${esc(t.error || (t.text || "").slice(0, 140))}</span>
           <span class="row-tags">${boxTag(t.from, "发件地址", ctx)}${t.attachments?.length ? `<span class="tag">${icon("paperclip")}${t.attachments.length}</span>` : ""}</span></div>

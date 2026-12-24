@@ -183,7 +183,16 @@ export interface SendRequest {
   sendAt?: number; // 定时发送（秒级时间戳）
   // 撤销倒计时的秒数，由服务端代管（见 POST /send）
   hold?: number;
+  // 在等 Resend 验证域名：从什么时候开始等的（秒级时间戳），服务端自己写入
+  waitSince?: number;
 }
+
+// Resend 验证域名通常几分钟，偶尔要几个小时。这期间发的邮件由服务端保管，定时任务反复试，验证通过后自动发出
+const VERIFY_WAIT = 48 * 3600;
+const VERIFY_NOTE = "Resend 正在验证你的域名，通过后自动发出";
+const waitsForVerify = (e: unknown, since = now()) => e instanceof SendError && e.code === "waiting_for_resend" && now() - since < VERIFY_WAIT;
+// 前 15 分钟每分钟试一次，之后每 5 分钟
+const nextVerifyTry = (since: number) => now() + (now() - since < 900 ? 55 : 300);
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) {
@@ -324,6 +333,7 @@ export async function performSend(
   let provider: Provider = usable[0];
   let providerMessageId: string | null = null;
   let via: string | undefined;
+  let unverified = false;
   for (let i = 0; i < usable.length; i++) {
     provider = usable[i];
     try {
@@ -331,6 +341,9 @@ export async function performSend(
       break;
     } catch (e) {
       const next = usable[i + 1];
+      if (e instanceof SendError && e.code === "domain_not_verified" && domain.send_provider === "resend" && domain.send_status === "pending") unverified = true;
+      // 刚接好 Resend、域名还在验证：不算失败，由调用方保管这封邮件
+      if (unverified && !next) throw new SendError(e instanceof Error ? e.message : String(e), "waiting_for_resend", true);
       if (!next || !(e instanceof SendError) || !e.failover) {
         // 备用也失败了：把主服务的失败原因一起带上，方便排查
         // 保留 failover：两个服务都是暂时性失败时，定时发送还要按它决定是否稍后重试
@@ -392,6 +405,7 @@ export async function performSend(
 compose.post("/send", async (c) => {
   const s = c.get("session");
   const req = await c.req.json<SendRequest>();
+  delete req.waitSince;
   try {
     if (req.sendAt && req.sendAt > now() + 30) {
       validateSend(req, s.scope);
@@ -416,12 +430,31 @@ compose.post("/send", async (c) => {
         .run();
       return c.json({ ok: true, held: id });
     }
-    return c.json({ ok: true, ...(await performSend(c.env, req, s.scope, s.userId)) });
+    try {
+      return c.json({ ok: true, ...(await performSend(c.env, req, s.scope, s.userId)) });
+    } catch (e) {
+      if (!waitsForVerify(e)) throw e;
+      const id = randomId(12);
+      await c.env.DB.batch([
+        c.env.DB.prepare("INSERT INTO scheduled (id, owner, payload, send_at, created_at, error) VALUES (?, ?, ?, ?, ?, ?)")
+          .bind(id, s.userId, JSON.stringify({ ...req, hold: undefined, waitSince: now() }), nextVerifyTry(now()), now(), VERIFY_NOTE),
+        c.env.DB.prepare("DELETE FROM drafts WHERE id = ? AND owner = ?").bind(req.draftId ?? "", s.userId),
+      ]);
+      return c.json({ ok: true, waiting: true, scheduled: id });
+    }
   } catch (e) {
     if (e instanceof HttpError) return c.json({ error: e.message }, e.status as 400);
     throw e;
   }
 });
+
+// 继续保管：去掉撤销倒计时的标记，之后在「定时发送」里能看到、能取消
+function keepWaiting(env: Env, id: string, req: SendRequest): D1PreparedStatement {
+  const since = req.waitSince ?? now();
+  if (req.waitSince) return env.DB.prepare("UPDATE scheduled SET status = 'pending', send_at = ?, error = ? WHERE id = ?").bind(nextVerifyTry(since), VERIFY_NOTE, id);
+  return env.DB.prepare("UPDATE scheduled SET status = 'pending', send_at = ?, error = ?, payload = ? WHERE id = ?")
+    .bind(nextVerifyTry(since), VERIFY_NOTE, JSON.stringify({ ...req, hold: undefined, waitSince: since }), id);
+}
 
 // 撤销倒计时结束：立即发出服务端代管的邮件（见 POST /send 的 hold）
 compose.post("/scheduled/:id/send", async (c) => {
@@ -436,11 +469,16 @@ compose.post("/scheduled/:id/send", async (c) => {
     if (other && other.status !== "failed") return c.json({ ok: true, queued: true });
     return c.json({ error: "这封邮件已撤销或不存在" }, 404);
   }
+  const req = JSON.parse(row.payload) as SendRequest;
   try {
-    const res = await performSend(c.env, JSON.parse(row.payload), s.scope, s.userId);
+    const res = await performSend(c.env, req, s.scope, s.userId);
     await c.env.DB.prepare("UPDATE scheduled SET status = 'sent' WHERE id = ?").bind(id).run();
     return c.json({ ok: true, ...res });
   } catch (e) {
+    if (waitsForVerify(e, req.waitSince)) {
+      await c.env.DB.batch([keepWaiting(c.env, id, req), c.env.DB.prepare("DELETE FROM drafts WHERE id = ? AND owner = ?").bind(req.draftId ?? "", s.userId)]);
+      return c.json({ ok: true, waiting: true, scheduled: id });
+    }
     // 失败：去掉这条记录，和直接发送失败一样，草稿还在，前端提示重新编辑
     await c.env.DB.prepare("DELETE FROM scheduled WHERE id = ?").bind(id).run();
     if (e instanceof HttpError) return c.json({ error: e.message }, e.status as 400);
@@ -452,7 +490,10 @@ compose.get("/scheduled", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT id, payload, send_at, status, error, created_at FROM scheduled WHERE owner = ? AND status != 'sent' ORDER BY send_at")
     .bind(c.get("session").userId)
     .all<any>();
-  const list = results.map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
+  const list = results.map((r) => {
+    const { waitSince, ...payload } = JSON.parse(r.payload) as SendRequest;
+    return { ...r, payload, waiting: Boolean(waitSince) && (r.status === "pending" || r.status === "sending") };
+  });
   // 还在撤销倒计时里的邮件不算定时发送，不在草稿箱里列出（草稿本身还在）
   return c.json(list.filter((r) => !(r.payload.hold && (r.status === "pending" || r.status === "sending"))));
 });
@@ -486,14 +527,19 @@ export async function runScheduled(env: Env): Promise<number> {
       const m = await env.DB.prepare("SELECT scope, disabled FROM members WHERE id = ?").bind(r.owner.slice(7)).first<{ scope: string; disabled: number }>();
       scope = m && !m.disabled ? parseScope(m.scope) : { all: false, domains: [], addresses: [] };
     }
+    const req = JSON.parse(r.payload) as SendRequest;
     try {
-      await performSend(env, JSON.parse(r.payload), scope, r.owner);
+      await performSend(env, req, scope, r.owner);
       await env.DB.prepare("UPDATE scheduled SET status = 'sent' WHERE id = ?").bind(r.id).run();
     } catch (e: any) {
-      const msg = String(e?.message ?? e).slice(0, 300);
+      if (waitsForVerify(e, req.waitSince)) {
+        await env.DB.batch([keepWaiting(env, r.id, req), env.DB.prepare("DELETE FROM drafts WHERE id = ? AND owner = ?").bind(req.draftId ?? "", r.owner)]);
+        continue;
+      }
+      const msg = (e?.code === "waiting_for_resend" ? "Resend 一直没有通过域名验证，请重新连接 Resend" : String(e?.message ?? e)).slice(0, 300);
       // 限流、额度这类暂时性错误（发件服务明确没有收下）：5 分钟后自动重试，最多 3 次。
       // Workers Free 不能发给未验证地址：重试也一样，直接标为失败
-      if (e instanceof SendError && e.failover && e.code !== "E_RECIPIENT_PLAN_RESTRICTED" && r.attempts < MAX_ATTEMPTS) {
+      if (e instanceof SendError && e.failover && e.code !== "E_RECIPIENT_PLAN_RESTRICTED" && e.code !== "waiting_for_resend" && r.attempts < MAX_ATTEMPTS) {
         await env.DB.prepare("UPDATE scheduled SET status = 'pending', send_at = ?, error = ? WHERE id = ?").bind(now() + 300, msg, r.id).run();
       } else {
         await env.DB.prepare("UPDATE scheduled SET status = 'failed', error = ? WHERE id = ?").bind(msg, r.id).run();
@@ -509,7 +555,7 @@ export async function runScheduled(env: Env): Promise<number> {
 // 失败的定时邮件：立即重试
 compose.post("/scheduled/:id/retry", async (c) => {
   const row = await c.env.DB.prepare(
-    "UPDATE scheduled SET status = 'pending', send_at = ?, error = NULL, attempts = 0 WHERE id = ? AND owner = ? AND status = 'failed' RETURNING id",
+    "UPDATE scheduled SET status = 'pending', send_at = ?, error = NULL, attempts = 0, payload = json_remove(payload, '$.waitSince') WHERE id = ? AND owner = ? AND status = 'failed' RETURNING id",
   ).bind(now(), c.req.param("id"), c.get("session").userId).first();
   if (!row) return c.json({ error: "只能重试发送失败的邮件" }, 404);
   return c.json({ ok: true });

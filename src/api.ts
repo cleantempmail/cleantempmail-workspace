@@ -184,11 +184,13 @@ function trustedSenderEntry(v: unknown): string | null {
 api.get("/settings", async (c) => {
   const admin = c.get("session").role === "admin";
   const [st, tokenScope] = await Promise.all([
-    getSettings(c.env, ["resend_api_key", "pref_remote_images", "pref_trusted_senders", "pref_spam_score", "pref_ai_spam", "system_from", "pref_member_login"]),
+    getSettings(c.env, ["resend_api_key", "resend_key_access", "pref_remote_images", "pref_trusted_senders", "pref_spam_score", "pref_ai_spam", "system_from", "pref_member_login"]),
     admin ? sessionTokenScope(c) : Promise.resolve(null),
   ]);
   return c.json({
     resendConfigured: admin ? Boolean(st.resend_api_key) : undefined,
+    // 手机应用授权换来的密钥只能发信，再接一个域名要重新授权
+    resendSendOnly: admin ? st.resend_key_access === "sending" : undefined,
     remoteImages: st.pref_remote_images ?? "always",
     trustedSenders: JSON.parse(st.pref_trusted_senders ?? "[]"),
     spamScore: admin ? st.pref_spam_score ?? "" : undefined,

@@ -185,6 +185,31 @@ describe("写信", () => {
     assert.equal(sends, 1);
     await page.context().close();
   });
+
+  test("Resend 还在验证域名时发信：说明会自动发出，草稿里显示「等待验证」", async () => {
+    const verified = (ok) => fetch(`${process.env.TEST_MOCK}/__verified`, { method: "POST", body: JSON.stringify({ domain: "example.com", ok }) });
+    sql("UPDATE domains SET send_status = 'pending' WHERE name = 'example.com'");
+    await verified(false);
+    const page = await open();
+    try {
+      await page.keyboard.press("c");
+      await page.waitForSelector(".composer.show");
+      await page.fill(".composer [data-field=to] .rcpt-input", "wait@client.test");
+      await page.keyboard.press("Enter");
+      await page.fill('.composer .subject', "验证期间从网页发");
+      await page.click(".composer .send-btn");
+      await page.waitForSelector("text=通过后自动发出");
+      await page.goto(BASE + "/#/drafts");
+      const row = page.locator(".row.draft", { hasText: "验证期间从网页发" });
+      await row.waitFor();
+      assert.match(await row.innerText(), /等待验证/);
+    } finally {
+      await verified(true);
+      sql("UPDATE domains SET send_status = 'active' WHERE name = 'example.com'");
+      sql("DELETE FROM scheduled");
+      await page.context().close();
+    }
+  });
 });
 
 describe("设置", () => {

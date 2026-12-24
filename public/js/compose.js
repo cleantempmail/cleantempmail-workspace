@@ -876,6 +876,12 @@ class Composer {
       try {
         const r = job.held ? await api(`/scheduled/${job.held}/send`, { method: "POST" }) : await api("/send", { body });
         t.close();
+        if (r.waiting) {
+          toast("Resend 正在验证你的域名，通过后自动发出。可以在「草稿」里查看或取消", { type: "info", duration: 8000 });
+          emit("drafts:changed");
+          emit("scheduled:changed");
+          return;
+        }
         if (r.queued) {
           toast("邮件正在后台发送，稍后可在「已发送」中查看", { type: "info" });
           emit("drafts:changed");
