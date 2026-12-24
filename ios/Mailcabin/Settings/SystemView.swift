@@ -82,7 +82,7 @@ private struct UsageSection: View {
         return VStack(alignment: .leading, spacing: 6) {
             LabeledContent(title) { Text(share, format: .percent.precision(.fractionLength(share < 0.1 ? 1 : 0))) }
             ProgressView(value: min(1, share)).tint(share > 0.8 ? .orange : .accentColor)
-            Text("\(used.formatted()) / \(limit.formatted())").font(.footnote).foregroundStyle(.secondary)
+            Text("\(used.formatted(.number.locale(.app))) / \(limit.formatted(.number.locale(.app)))").font(.footnote).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
     }

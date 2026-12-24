@@ -25,6 +25,12 @@ public struct SharedStore: Sendable {
         nonmutating set { defaults?.set(newValue, forKey: "lastSeen") }
     }
 
+    /// 主应用正在用的界面语言，通知扩展跟着用
+    public var language: String? {
+        get { defaults?.string(forKey: "language") }
+        nonmutating set { defaults?.set(newValue, forKey: "language") }
+    }
+
     /// 通知里显示发件人、主题和正文开头。关掉后只显示「有新邮件」
     public var showsPreview: Bool {
         get { defaults?.object(forKey: "showsPreview") as? Bool ?? true }

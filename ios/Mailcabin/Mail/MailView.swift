@@ -44,6 +44,12 @@ struct MailView: View {
             column = .content
         }
         .task { await mail.start() }
+        .onChange(of: mail.app.resend.stages) { Task { await mail.refreshDomains() } }
+        .onChange(of: mail.app.resend.finished) { _, domain in
+            guard domain != nil else { return }
+            mail.app.resend.finished = nil
+            mail.toasts.show(String(localized: "Resend 已经配好，可以发给任何人了"), .success, seconds: 6)
+        }
         .onChange(of: mail.app.pushCount) { Task { await mail.poll(force: true) } }
         // 点了通知：回到收件箱并打开那个会话
         .onChange(of: mail.app.pendingThread, initial: true) { _, thread in

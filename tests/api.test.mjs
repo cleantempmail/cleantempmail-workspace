@@ -270,6 +270,66 @@ describe("发送", () => {
     assert.equal(sql(`SELECT status FROM scheduled WHERE id = '${r2.scheduled}'`)[0].status, "sent");
   });
 
+  test("Resend 还在验证域名：邮件由服务端保管，通过后自动发出；一直不通过才算失败", async () => {
+    const verified = (ok) => fetch(`${MOCK}/__verified`, { method: "POST", body: JSON.stringify({ domain: "example.com", ok }) });
+    const sentCount = async (subject) => (await fetch(`${MOCK}/__sent`).then((x) => x.json())).filter((s) => s.subject === subject).length;
+    const waiting = async () => (await c.api("/scheduled")).filter((s) => s.waiting).map((s) => s.payload.subject).sort();
+    const due = () => sql("UPDATE scheduled SET send_at = 1 WHERE status = 'pending'");
+    const before = sql("SELECT send_provider, send_status, fallback_provider FROM domains WHERE name = 'example.com'")[0];
+    assert.equal(before.send_provider, "resend");
+    sql("UPDATE domains SET send_status = 'pending' WHERE name = 'example.com'");
+    await verified(false);
+    try {
+      // 直接发送、撤销倒计时结束后发送，两条路都一样
+      await c.api("/drafts/wait-1", { method: "PUT", body: { from: SALES, to: ["w@client.test"], subject: "等验证一", text: "x" } });
+      const one = await c.api("/send", { body: { from: SALES, to: ["w@client.test"], subject: "等验证一", text: "x", draftId: "wait-1", waitSince: 1 } });
+      assert.equal(one.waiting, true);
+      assert.ok(!(await c.api("/drafts")).some((d) => d.id === "wait-1"), "草稿变成等待发送");
+      const { held } = await c.api("/send", { body: { from: SALES, to: ["w@client.test"], subject: "等验证二", text: "x", hold: 5 } });
+      assert.equal((await c.api(`/scheduled/${held}/send`, { body: {} })).waiting, true);
+      assert.deepEqual(await waiting(), ["等验证一", "等验证二"]);
+      due();
+      await cron();
+      assert.deepEqual(await waiting(), ["等验证一", "等验证二"], "没通过就继续等");
+      assert.equal(await sentCount("等验证一"), 0);
+      // 等的时候可以取消
+      const { held: h3 } = await c.api("/send", { body: { from: SALES, to: ["w@client.test"], subject: "等验证三", text: "x", hold: 5 } });
+      await c.api(`/scheduled/${h3}/send`, { body: {} });
+      assert.equal((await c.api(`/scheduled/${h3}`, { method: "DELETE" })).payload.subject, "等验证三");
+
+      await verified(true);
+      due();
+      await cron();
+      assert.deepEqual([await sentCount("等验证一"), await sentCount("等验证二"), await sentCount("等验证三")], [1, 1, 0]);
+      assert.deepEqual(await waiting(), []);
+      assert.equal(sql("SELECT send_status FROM domains WHERE name = 'example.com'")[0].send_status, "active", "发出去了就说明验证通过");
+
+      // 等了 48 小时还没通过：标为失败，说明原因；重试时重新计时
+      sql("UPDATE domains SET send_status = 'pending' WHERE name = 'example.com'");
+      await verified(false);
+      const old = await c.api("/send", { body: { from: SALES, to: ["w@client.test"], subject: "等太久", text: "x" } });
+      sql(`UPDATE scheduled SET send_at = 1, payload = json_set(payload, '$.waitSince', 1000) WHERE id = '${old.scheduled}'`);
+      await cron();
+      const row = sql(`SELECT status, error FROM scheduled WHERE id = '${old.scheduled}'`)[0];
+      assert.equal(row.status, "failed");
+      assert.match(row.error, /重新连接 Resend/);
+      await c.api(`/scheduled/${old.scheduled}/retry`, { body: {} });
+      due();
+      await cron();
+      assert.deepEqual(await waiting(), ["等太久"]);
+      await c.api(`/scheduled/${old.scheduled}`, { method: "DELETE" });
+
+      // 不是刚连接、以前就能用的域名：照旧直接报错
+      sql("UPDATE domains SET send_status = 'active' WHERE name = 'example.com'");
+      const r = await c.req("/api/send", { body: { from: SALES, to: ["w@client.test"], subject: "平时失败", text: "x" } });
+      assert.ok(r.status >= 400);
+    } finally {
+      await verified(true);
+      sql(`UPDATE domains SET send_status = '${before.send_status}' WHERE name = 'example.com'`);
+      sql("DELETE FROM events WHERE kind = 'scheduled_failed'");
+    }
+  });
+
   test("双重提交同一草稿不会重复发送（幂等键）", async () => {
     const body = { from: SALES, to: ["erin@client.test"], subject: "幂等", text: "x", draftId: "draft-idem-1" };
     await c.api("/send", { body });

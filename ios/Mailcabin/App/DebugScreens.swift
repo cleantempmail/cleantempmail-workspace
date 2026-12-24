@@ -26,7 +26,7 @@ struct DebugScreen: View {
         case "password": PasswordEditor(hasPassword: true) {}
         case "pairing": PairingView()
         case "connect": ConnectView()
-        case "resend": ConnectResendView(domain: domain) {}
+        case "resend": ConnectResendView(domain: domain)
         case "scan": ScanView { _ in }
         case "web-login": WebLoginView(code: app.account?.urls.first.flatMap { WebLoginCode("mailcabin://web?u=\($0.absoluteString)&c=\(String(repeating: "0f", count: 32))&d=Chrome;macOS") })
         case "web-login-other": WebLoginView(code: WebLoginCode("mailcabin://web?u=https://mail.other.test&c=\(String(repeating: "0f", count: 32))"))
@@ -53,6 +53,7 @@ struct DebugScreen: View {
         case "service": ServiceView()
         case "removal": RemovalView()
         case "member-login": MemberLoginView()
+        case "scheduled": ScheduledView(mail: mail) { _ in }
         case "rules": RuleList(mail: mail)
         case "blocked": BlockList(mail: mail)
         case "identities": IdentityList(mail: mail)

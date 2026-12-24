@@ -79,7 +79,7 @@ final class ThreadModel {
 
     // MARK: AI
 
-    private var language: String { Locale.preferredLanguages.first?.hasPrefix("zh") == false ? "en" : "zh" }
+    private var language: String { AppModel.inChinese ? "zh" : "en" }
 
     func summarize() async {
         summary = .working

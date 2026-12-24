@@ -38,6 +38,7 @@ struct SettingsView: View {
                 Section {
                     Toggle(isOn: $remoteImages) { SettingsLabel(title: "自动显示图片", icon: "photo.fill", color: .green) }
                     Picker(selection: $appearance) { ForEach(Appearance.allCases) { Text($0.title).tag($0) } } label: { SettingsLabel(title: "外观", icon: "circle.lefthalf.filled", color: .black) }
+                    Picker(selection: Bindable(LanguageSwitch.shared).choice) { ForEach(AppLanguage.allCases) { $0.title.tag($0) } } label: { SettingsLabel(title: "语言", icon: "character.bubble.fill", color: .blue) }
                     NavigationLink { LabelList(mail: mail) } label: { SettingsLabel(title: "标签", icon: "tag.fill", color: .purple) }
                     if mail.me?.ai != false { Toggle(isOn: Binding(get: { !aiOff }, set: { aiOff = !$0 })) { SettingsLabel(title: "AI 功能", icon: "sparkles", color: .pink) } }
                 } header: {
@@ -80,7 +81,7 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
         .sheet(isPresented: $connecting) {
-            ConnectResendView(domain: app.account?.domain ?? "") {}.presentationDetents([.medium, .large])
+            ConnectResendView(domain: app.account?.domain ?? "").presentationDetents([.medium, .large])
         }
         .task { await mail.refreshDirectory() }
     }
@@ -113,6 +114,7 @@ private struct AccountSection: View {
     let account: MailboxAccount
     let mail: MailModel
     let connect: () -> Void
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         Section("我的邮箱") {
@@ -124,7 +126,9 @@ private struct AccountSection: View {
             NavigationLink { AddressList(mail: mail) } label: { SettingsLabel(title: "地址", icon: "at", color: .green, value: mail.addresses.isEmpty ? "" : String(localized: "\(mail.addresses.count) 个")) }
             if mail.isAdmin { NavigationLink { MemberList(mail: mail) } label: { SettingsLabel(title: "团队成员", icon: "person.2.fill", color: .orange) } }
         }
-        if account.deployment.isManaged, !account.canSendToAnyone {
+        if let domain = account.domain, let stage = app.resend.stages[domain] {
+            Section { ResendStageRow(stage: stage, reconnect: connect) } footer: { if stage == .configuring || stage == .verifying { ResendStageRow.footer } }
+        } else if account.deployment.isManaged, !account.canSendToAnyone {
             Section {
                 Button("连接 Resend", action: connect)
             } footer: {

@@ -210,8 +210,10 @@ public struct MailboxClient: Sendable {
         public var steps: [SetupStep]
     }
 
-    public func connectResend(domain: String, resend: String, cloudflare: String) async throws -> ResendResult {
-        try await call("POST", "api/domains/\(domain)/resend/connect", json: Empty(), headers: ["X-Resend-Token": resend, "X-Cloudflare-Token": cloudflare])
+    public func connectResend(domain: String, resend: String, cloudflare: String?) async throws -> ResendResult {
+        var headers = ["X-Resend-Token": resend]
+        headers["X-Cloudflare-Token"] = cloudflare
+        return try await call("POST", "api/domains/\(domain)/resend/connect", json: Empty(), headers: headers)
     }
 
     public func refreshSending(domain: String, resend: String) async throws {

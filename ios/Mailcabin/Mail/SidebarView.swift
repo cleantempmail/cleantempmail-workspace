@@ -137,10 +137,10 @@ extension MailFolder {
         switch self {
         case .inbox: String(localized: "收件箱")
         case .starred: String(localized: "星标")
-        case .snoozed: String(localized: "folder.snoozed", defaultValue: "稍后提醒")
+        case .snoozed: String(localized: "folder.snoozed", defaultValue: "稍后提醒", bundle: .app, locale: .app)
         case .sent: String(localized: "已发送")
         case .drafts: String(localized: "草稿")
-        case .scheduled: String(localized: "folder.scheduled", defaultValue: "定时发送")
+        case .scheduled: String(localized: "folder.scheduled", defaultValue: "定时发送", bundle: .app, locale: .app)
         case .archive: String(localized: "归档")
         case .all: String(localized: "全部邮件")
         case .spam: String(localized: "垃圾邮件")

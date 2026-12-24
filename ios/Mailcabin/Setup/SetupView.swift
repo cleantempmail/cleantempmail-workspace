@@ -74,7 +74,7 @@ private struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 44) {
+                VStack(alignment: .leading, spacing: 38) {
                     WelcomeHeader()
                     VStack(alignment: .leading, spacing: 26) {
                         FeatureRow(icon: "at", title: "任意名字都能收信", detail: "你的域名下，@ 前面随便起")
@@ -111,6 +111,13 @@ private struct WelcomeView: View {
             .padding(24)
             .frame(maxWidth: 560)
         }
+        // 看不懂当前语言的人也认得出：中文界面写 English，英文界面写 中文
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                let other = AppModel.inChinese ? AppLanguage.english : .chinese
+                Button { LanguageSwitch.shared.choice = other } label: { Text(verbatim: AppModel.inChinese ? "English" : "中文") }.disabled(setup.busy)
+            }
+        }
         .sheet(isPresented: $connecting) { ConnectView() }
         .modifier(PairingWhenFronted(covered: connecting))
     }
@@ -129,7 +136,7 @@ private struct WelcomeHeader: View {
             .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 56)
+        .padding(.top, 4)
     }
 }
 

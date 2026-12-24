@@ -1,7 +1,7 @@
 // 一键配置域名：开启 Email Routing → catch-all 投递到本 Worker → 开通发件
 import { Cf, isPermissionError } from "./cf";
 import type { Env } from "./env";
-import { resendApi, resendDomains, resendFindOrCreateDomain, resendKey, resendRecordFqdn, type Provider, type ResendDomain } from "./providers";
+import { resendApi, resendDomains, resendFindOrCreateDomain, resendKey, resendRecordFqdn, type Provider, type ResendDomain, type ResendRecord } from "./providers";
 import { encrypt, getSetting, now, setSetting, workerName } from "./util";
 
 export interface Step {
@@ -415,12 +415,12 @@ const unquote = (v: string) => v.replace(/^"|"$/g, "");
 
 async function setupResendSending(env: Env, cf: Cf, domain: string, zoneId: string) {
   const d = await resendFindOrCreateDomain(env, domain);
-  let created = 0;
-  for (const rec of d.records ?? []) {
+  // 几条记录的名字和类型各不相同，同时写，用户少等几秒
+  const write = async (rec: ResendRecord) => {
     const fqdn = resendRecordFqdn(domain, rec.name);
     const existing = await cf.dnsRecords(zoneId, rec.type, fqdn);
     const same = existing.some((r) => unquote(r.content) === unquote(rec.value));
-    if (same) continue;
+    if (same) return 0;
     // 以前接入 Resend 时留下的旧记录（重新添加后 DKIM 密钥会变）先删掉，避免同名多条导致签名验证失败
     for (const r of existing) if (r.comment === RESEND_COMMENT) await cf.del(`/zones/${zoneId}/dns_records/${r.id}`);
     await cf.post(`/zones/${zoneId}/dns_records`, {
@@ -431,8 +431,9 @@ async function setupResendSending(env: Env, cf: Cf, domain: string, zoneId: stri
       ...(rec.type === "MX" ? { priority: rec.priority ?? 10 } : {}),
       comment: RESEND_COMMENT,
     });
-    created++;
-  }
+    return 1;
+  };
+  const created = (await Promise.all((d.records ?? []).map(write))).reduce((a: number, b) => a + b, 0);
   if (d.status !== "verified") await resendApi(env, "POST", `/domains/${d.id}/verify`).catch(() => {});
   return {
     id: d.id,

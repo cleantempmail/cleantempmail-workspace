@@ -149,6 +149,8 @@ extension MailboxClient {
         /// 撤销倒计时期间由服务端代管的编号
         public var held: String?
         public var queued: Bool?
+        /// Resend 还在验证域名：邮件由邮箱服务保管，通过后自动发出
+        public var waiting: Bool?
     }
 
     private struct SendBody: Encodable {

@@ -127,7 +127,8 @@ export async function sendVia(env: Env, provider: Provider, m: Outgoing): Promis
     const data: any = await res.json().catch(() => ({}));
     if (!res.ok) {
       const failover = res.status === 429 || RESEND_FAILOVER.has(data.name) || (res.status === 403 && /domain/i.test(data.message ?? ""));
-      throw new SendError(`Resend 发送失败：${data.message ?? res.status}`, data.name, failover);
+      const code = res.status === 403 && /not verified/i.test(data.message ?? "") ? "domain_not_verified" : data.name;
+      throw new SendError(`Resend 发送失败：${data.message ?? res.status}`, code, failover);
     }
     return data.id ?? null;
   }

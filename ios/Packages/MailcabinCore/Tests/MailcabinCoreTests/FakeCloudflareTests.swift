@@ -245,19 +245,28 @@ struct FakeCloudflareTests {
         let redirect = "com.cleantempmail.mailcabin:/oauth/resend"
         let client = try await connector.register(redirectURI: redirect)
         let resend = try await fake.authorize(connector.provider(clientID: client, redirectURI: redirect))
-        let outcome = try await connector.connect(
-            domain: ready.zone.name, mailbox: ready.mailbox, resend: resend, cloudflare: ready.session.accessToken(), interval: .milliseconds(200)
-        )
-        #expect(outcome == .ready)
+        let domain = ready.zone.name
+        #expect(try await !connector.configure(domain: domain, mailbox: ready.mailbox, resend: resend, cloudflare: ready.session.accessToken()), "刚写好记录，Resend 还没验证")
+
+        // 还在验证时就可以写信：邮箱服务保管着，能看到，也能取消
+        let early = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["early@gmail.com"], subject: "验证期间写的", text: "你好"), draft: "d0")
+        #expect(early.waiting == true && early.id == nil)
+        #expect(try await ready.mailbox.scheduled().map { [$0.mail.subject, "\($0.waiting)"] } == [["验证期间写的", "true"]])
+
+        while try await !connector.check(domain: domain, mailbox: ready.mailbox, resend: resend) {}
         await resend.revoke()
+        // 应用不用开着：定时任务自己发出去
+        try await fake.control("__sql", text: "UPDATE scheduled SET send_at = 1")
+        try await fake.control("__cron")
+        #expect(try await ready.mailbox.scheduled().isEmpty)
         let sent = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["friend@gmail.com"], subject: "第一封", text: "你好"), draft: "d1")
         #expect(sent.id != nil && sent.warning == nil)
         let state = try #require(try await fake.control("__state")["resend"] as? [String: Any])
-        #expect((state["sent"] as? [[String: Any]])?.first?["to"] as? [String] == ["friend@gmail.com"])
+        #expect((state["sent"] as? [[String: Any]])?.map { $0["to"] as? [String] } == [["early@gmail.com"], ["friend@gmail.com"]])
         #expect((state["keys"] as? [[String: Any]])?.map { $0["permission"] as? String } == ["sending_access"])
         // 再连一次：换新密钥，旧的删掉，不会越积越多
         let second = try await fake.authorize(connector.provider(clientID: client, redirectURI: redirect))
-        _ = try await connector.connect(domain: ready.zone.name, mailbox: ready.mailbox, resend: second, cloudflare: ready.session.accessToken(), interval: .milliseconds(200))
+        #expect(try await connector.configure(domain: domain, mailbox: ready.mailbox, resend: second, cloudflare: ready.session.accessToken()), "已经验证过的域名马上可用")
         let after = try #require(try await fake.control("__state")["resend"] as? [String: Any])
         #expect((after["keys"] as? [Any])?.count == 1)
         _ = try await ready.mailbox.send(.init(from: "me@example-mail.com", to: ["b@gmail.com"], subject: "第二封", text: "你好"), draft: "d2")

@@ -1,0 +1,2 @@
+"NSFaceIDUsageDescription" = "打开应用或登录网页版时，用面容 ID 确认是你本人";
+"NSCameraUsageDescription" = "扫描登录二维码，拍照片或扫描文件作为附件";

@@ -353,11 +353,11 @@ extension FormatStyle where Self == RelativeDayStyle {
 struct RelativeDayStyle: FormatStyle {
     func format(_ date: Date) -> String {
         let calendar = Calendar.current
-        let time = date.formatted(.dateTime.hour().minute())
+        let time = date.formatted(.dateTime.hour().minute().locale(.app))
         if calendar.isDateInToday(date) { return String(localized: "今天 \(time)") }
         if calendar.isDateInTomorrow(date) { return String(localized: "明天 \(time)") }
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: .now), to: calendar.startOfDay(for: date)).day ?? 99
-        if (0..<7).contains(days) { return "\(date.formatted(.dateTime.weekday(.wide))) \(time)" }
-        return date.formatted(.dateTime.month().day().hour().minute())
+        if (0..<7).contains(days) { return "\(date.formatted(.dateTime.weekday(.wide).locale(.app))) \(time)" }
+        return date.formatted(.dateTime.month().day().hour().minute().locale(.app))
     }
 }

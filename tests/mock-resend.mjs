@@ -86,6 +86,7 @@ function cloudflare() {
 }
 
 export async function startMockResend() {
+  const unverified = new Set();
   const sent = [];
   const cf = cloudflare();
   const server = createServer(async (req, res) => {
@@ -113,6 +114,8 @@ export async function startMockResend() {
     }
     if (req.method === "POST" && url.pathname === "/emails") {
       const data = JSON.parse(body || "{}");
+      const domain = data.from.match(/@([^>]+)>?$/)[1];
+      if (unverified.has(domain)) return json(403, { name: "validation_error", message: `The ${domain} domain is not verified. Please, add and verify your domain on https://resend.com/domains` });
       const id = `re_${sent.length + 1}`;
       // 和真实的 Resend 一样：使用调用方提供的 Message-ID，没有就自己生成
       const messageId = data.headers?.["Message-ID"] ?? `<${id}@resend.test>`;
@@ -122,6 +125,12 @@ export async function startMockResend() {
     if (req.method === "GET" && url.pathname.startsWith("/emails/")) {
       const e = sent.find((x) => x.id === url.pathname.slice(8));
       return e ? json(200, { id: e.id, message_id: e.messageId }) : json(404, { message: "not found" });
+    }
+    // 模拟域名还没通过验证
+    if (url.pathname === "/__verified") {
+      const { domain, ok } = JSON.parse(body || "{}");
+      ok ? unverified.delete(domain) : unverified.add(domain);
+      return json(200, {});
     }
     if (url.pathname === "/__sent") return json(200, sent);
     if (url.pathname === "/domains") return json(200, { data: [] });

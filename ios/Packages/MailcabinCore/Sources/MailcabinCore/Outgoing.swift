@@ -89,8 +89,10 @@ public struct ScheduledMail: Decodable, Sendable, Identifiable, Equatable {
     public var date: Date
     public var status: String
     public var error: String?
+    /// 不是用户定的时间，是在等 Resend 验证域名
+    public var waiting = false
 
-    private enum Keys: String, CodingKey { case id, payload, send_at, status, error }
+    private enum Keys: String, CodingKey { case id, payload, send_at, status, error, waiting }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -98,6 +100,7 @@ public struct ScheduledMail: Decodable, Sendable, Identifiable, Equatable {
         date = Date(timeIntervalSince1970: (try? c.decode(Double.self, forKey: .send_at)) ?? 0)
         status = (try? c.decode(String.self, forKey: .status)) ?? ""
         error = try? c.decodeIfPresent(String.self, forKey: .error)
+        waiting = (try? c.decodeIfPresent(Bool.self, forKey: .waiting)) ?? false
     }
 }
 

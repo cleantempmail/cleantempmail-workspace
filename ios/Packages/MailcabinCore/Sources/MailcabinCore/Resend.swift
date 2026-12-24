@@ -41,26 +41,49 @@ public struct ResendConnector: Sendable {
         )
     }
 
-    public enum Outcome: Sendable, Equatable { case ready, stillVerifying }
-
-    /// 授权之后的全部工作：添加域名、写验证记录、等 Resend 验证通过。
-    /// 验证通常几分钟；超过 timeout 还没好就先返回，第一封信发送成功时会自动变成可用
-    public func connect(
-        domain: String, mailbox: MailboxClient, resend: OAuthSession, cloudflare: String, timeout: Duration = .seconds(180), interval: Duration = .seconds(5)
-    ) async throws -> Outcome {
+    /// 授权之后的第一步：添加域名、写验证记录、换好只能发信的密钥。返回域名是不是已经验证通过。
+    /// 没通过时邮箱服务会保管这期间发的邮件，所以这一步做完用户就可以写信了
+    public func configure(domain: String, mailbox: MailboxClient, resend: OAuthSession, cloudflare: String?) async throws -> Bool {
         let result = try await mailbox.connectResend(domain: domain, resend: resend.accessToken(), cloudflare: cloudflare)
         guard result.ok else {
             throw MailboxError(status: 400, message: result.steps.first { !$0.ok }?.detail ?? String(localized: "没能连接 Resend", bundle: .app), code: nil)
         }
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        var status = result.status
-        while status == "pending", clock.now < deadline {
-            try await Task.sleep(for: interval)
-            try await mailbox.refreshSending(domain: domain, resend: resend.accessToken())
-            status = try await mailbox.domains().first { $0.name == domain }?.send_status ?? status
-        }
+        return try verified(result.status)
+    }
+
+    /// 第二步：查一次有没有验证通过。通常几分钟，偶尔要几个小时
+    public func check(domain: String, mailbox: MailboxClient, resend: OAuthSession) async throws -> Bool {
+        try await mailbox.refreshSending(domain: domain, resend: resend.accessToken())
+        return try await verified(mailbox.domains().first { $0.name == domain }?.send_status ?? "pending")
+    }
+
+    private func verified(_ status: String) throws -> Bool {
         if status == "error" { throw MailboxError(status: 400, message: String(localized: "Resend 没能验证这个域名，请重新连接一次。", bundle: .app), code: nil) }
-        return status == "active" ? .ready : .stillVerifying
+        return status == "active"
+    }
+}
+
+/// 一个还没做完的连接。存在钥匙串里，应用被关掉后下次打开接着做；做完就删掉并撤销授权
+public struct ResendJob: Codable, Sendable, Equatable {
+    public var domain: String
+    public var clientID: String
+    public var tokens: OAuthTokens
+    public var started: Date
+    /// 第一步做完了，只差等 Resend 验证
+    public var configured = false
+
+    public init(domain: String, clientID: String, tokens: OAuthTokens, started: Date = Date()) {
+        (self.domain, self.clientID, self.tokens, self.started) = (domain, clientID, tokens, started)
+    }
+
+    /// 等太久就不再查了：之后第一封信发成功时，邮箱服务会自己把状态改过来
+    public var isStale: Bool { Date().timeIntervalSince(started) > 48 * 3600 }
+    /// 刚开始查得勤一些，越往后越慢
+    public var interval: Duration {
+        switch Date().timeIntervalSince(started) {
+        case ..<300: .seconds(4)
+        case ..<1800: .seconds(15)
+        default: .seconds(60)
+        }
     }
 }
