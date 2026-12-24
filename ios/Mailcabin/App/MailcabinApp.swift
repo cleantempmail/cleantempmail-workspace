@@ -15,7 +15,11 @@ struct MailcabinApp: App {
                 .environment(toasts)
                 .preferredColorScheme(appearance.scheme)
                 .onAppear { TemporaryFiles.clear() }
-                .onOpenURL { url in if let pairing = PairingCode(url.absoluteString) { delegate.model.pairing = pairing } }
+                .webLoginOnTop(delegate.model)
+                .onOpenURL { url in
+                    if let pairing = PairingCode(url.absoluteString) { delegate.model.pairing = pairing }
+                    if let code = WebLoginCode(url.absoluteString) { delegate.model.webLogin = code }
+                }
         }
     }
 }

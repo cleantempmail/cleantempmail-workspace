@@ -34,6 +34,8 @@ public struct Me: Codable, Sendable, Equatable {
 
     /// 设备列表和扫码登录是 1.3.0 加的
     public var hasDevices: Bool { version.map { $0.compare("1.3.0", options: .numeric) != .orderedAscending } ?? false }
+    /// 网页版登录页能不能显示二维码
+    public var hasWebLogin: Bool { version.map { $0.compare("1.4.0", options: .numeric) != .orderedAscending } ?? false }
 }
 
 /// 没登录时能看到的信息，用来判断一个网址是不是能连接的邮箱
@@ -246,6 +248,30 @@ public struct PairingCode: Sendable, Equatable, Identifiable {
     }
 }
 
+/// 网页版登录页上的二维码：手机确认后，那个页面就登录。code 是页面随机数的哈希，看到二维码的人不能用它登录
+public struct WebLoginCode: Sendable, Equatable, Identifiable {
+    public var server: URL
+    public var code: String
+    /// 例如「Chrome · macOS」。二维码里的字谁都能写，只认得出的名字才显示
+    public var browser: String?
+    public var id: String { code }
+
+    private static let known: Set<String> = ["Chrome", "Safari", "Firefox", "Edge", "macOS", "Windows", "Linux", "iPhone", "Android"]
+
+    public init?(_ text: String) {
+        guard let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), parts.scheme?.lowercased() == "mailcabin", parts.host == "web" else { return nil }
+        func value(_ name: String) -> String { parts.queryItems?.first { $0.name == name }?.value ?? "" }
+        guard let server = MailboxClient.address(from: value("u")), value("c").wholeMatch(of: /[0-9a-f]{64}/) != nil else { return nil }
+        let names = value("d").split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter(Self.known.contains)
+        (self.server, code, browser) = (server, value("c"), names.isEmpty ? nil : names.joined(separator: " · "))
+    }
+
+    /// 是不是这个邮箱的网页版（自己域名的网址或 workers.dev 都算）
+    public func belongs(to account: MailboxAccount) -> Bool {
+        account.urls.contains { $0.host()?.lowercased() == server.host()?.lowercased() && $0.port == server.port }
+    }
+}
+
 extension MailboxClient {
     /// 管理域名时带上手机里的 Cloudflare 授权；网页版部署的邮箱用它自己保存的令牌，不需要
     public func authorizing(cloudflare token: String?) -> MailboxClient {
@@ -372,6 +398,12 @@ extension MailboxClient {
 
     public struct Pairing: Decodable, Sendable, Equatable { public var url: String; public var expiresIn: Double }
     public func newPairing() async throws -> Pairing { try await call("POST", "api/pair", json: Empty()) }
+
+    /// 让网页版的登录页登录
+    public func confirmWebLogin(_ code: String) async throws {
+        struct Body: Encodable { var code: String }
+        let _: Empty = try await call("POST", "api/web-login", json: Body(code: code))
+    }
 
     // MARK: 登录
 

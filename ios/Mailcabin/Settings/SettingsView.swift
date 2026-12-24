@@ -117,8 +117,8 @@ private struct AccountSection: View {
     var body: some View {
         Section("我的邮箱") {
             if account.isDemo { LabeledContent("账户", value: String(localized: "演示邮箱")) } else {
-                if let url = account.urls.first { LabeledContent("网页版") { Link(url.host() ?? "", destination: url) } }
                 if let email = mail.me?.email ?? account.email { LabeledContent("账户", value: email) }
+                if let url = account.urls.first { NavigationLink { WebVersionView(url: url, mail: mail) } label: { SettingsLabel(title: "网页版", icon: "desktopcomputer", color: .indigo, value: url.host() ?? "") } }
             }
             if !mail.domains.isEmpty { NavigationLink { DomainList(mail: mail) } label: { SettingsLabel(title: "域名", icon: "globe", color: .blue, value: String(localized: "\(mail.domains.count) 个")) } }
             NavigationLink { AddressList(mail: mail) } label: { SettingsLabel(title: "地址", icon: "at", color: .green, value: mail.addresses.isEmpty ? "" : String(localized: "\(mail.addresses.count) 个")) }

@@ -26,7 +26,8 @@ enum AppLock {
         }
     }
 
-    static func unlock() async -> Bool { (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: String(localized: "打开你的邮箱"))) ?? false }
+    static func unlock() async -> Bool { await confirm(String(localized: "打开你的邮箱")) }
+    static func confirm(_ reason: String) async -> Bool { (try? await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) ?? false }
 }
 
 /// 离开应用后盖住内容，回来时要验证。切换应用时的预览里也看不到邮件。

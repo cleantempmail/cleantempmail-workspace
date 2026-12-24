@@ -262,6 +262,8 @@ final class AppModel {
 
     /// 扫到（或在相机里点开）的登录二维码，等用户确认
     var pairing: PairingCode?
+    /// 用系统相机扫了网页版登录页的二维码，等用户确认
+    var webLogin: WebLoginCode?
 
     /// 点了通知：主界面看到后打开这个会话
     var pendingThread: String?

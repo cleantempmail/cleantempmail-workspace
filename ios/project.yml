@@ -10,7 +10,7 @@ configFiles: { Debug: Config/Debug.xcconfig, Release: Config/Release.xcconfig }
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.5.2"
+    MARKETING_VERSION: "0.6.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -53,7 +53,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
-        NSFaceIDUsageDescription: 打开应用时用面容 ID 确认是你本人
+        NSFaceIDUsageDescription: 打开应用或登录网页版时，用面容 ID 确认是你本人
         NSCameraUsageDescription: 扫描登录二维码，拍照片或扫描文件作为附件
         CFBundleLocalizations: [zh-Hans, en]
         CFBundleURLTypes:
