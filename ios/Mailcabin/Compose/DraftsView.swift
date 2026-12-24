@@ -21,7 +21,13 @@ struct DraftsView: View {
         .listStyle(.plain)
         .overlay { if let drafts, drafts.isEmpty, error == nil { ContentUnavailableView("没有草稿", systemImage: "doc") } else if drafts == nil, error == nil { ProgressView() } }
         .navigationTitle("草稿")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("写邮件", systemImage: "square.and.pencil") { compose(.new()) } } }
+        .toolbar {
+            // 和收件箱一样放在右下角
+            ToolbarItemGroup(placement: .bottomBar) {
+                Spacer()
+                Button("写邮件", systemImage: "square.and.pencil") { compose(.new()) }
+            }
+        }
         .refreshable { await load() }
         .task(id: mail.draftsVersion) { await load() }
     }

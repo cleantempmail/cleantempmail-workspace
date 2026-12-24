@@ -18,17 +18,18 @@ struct ThreadListView: View {
             ListNotices(list: list, waitingDomain: app.waitingForDomain ? app.account?.domain : nil)
             // 和邮件同时出现：先单独占一行的话，邮件插进来时大标题会被顶出屏幕
             if list.folder == .inbox, list.search.isEmpty, app.suggestsPush, !selecting, list.loaded || !list.threads.isEmpty { PushPrompt() }
-            ForEach(list.threads) { thread in
-                ThreadRow(thread: thread, folder: list.folder, labels: mail.labels, picked: selecting ? picked.contains(thread.id) : nil)
+            let rows = list.rows
+            ForEach(rows) { thread in
+                ThreadRow(thread: thread, folder: list.folder, labels: mail.labels, answered: list.isAnswered(thread.id), picked: selecting ? picked.contains(thread.id) : nil)
                     .tag(thread.id)
                     .listRowInsets(EdgeInsets(top: 10, leading: 0, bottom: 10, trailing: 16))
-                    .alignmentGuide(.listRowSeparatorLeading) { _ in ThreadRow.textInset }
+                    .alignmentGuide(.listRowSeparatorLeading) { [selecting] _ in ThreadRow.textInset + (selecting ? 26 : 0) }
                     .selectionDisabled(selecting)
                     .contentShape(.rect)
                     .modifier(PickOnTap(enabled: selecting) { picked.formSymmetricDifference([thread.id]) })
                     .modifier(ThreadSwipes(thread: thread, folder: list.folder, act: act, choose: { choosing = $0 }))
                     .contextMenu { if !selecting { ThreadMenu(threads: [thread], folder: list.folder, act: act, choose: { choosing = $0 }) { startSelecting(thread.id) } } }
-                    .onAppear { if thread.id == list.threads.last?.id { Task { await list.loadMore() } } }
+                    .onAppear { if thread.id == rows.last?.id { Task { await list.loadMore() } } }
             }
             if list.loadingMore { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).id(UUID()) }
         }
@@ -167,7 +168,8 @@ private struct PushPrompt: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                Image(systemName: "bell.badge.fill").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                // 和下面的头像对齐
+                Image(systemName: "bell.badge.fill").font(.title2).foregroundStyle(.tint).frame(width: 42).padding(.leading, 22).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("新邮件通知").font(.subheadline.weight(.semibold))
                     Text("来信时马上提醒你").font(.footnote).foregroundStyle(.secondary)
@@ -180,7 +182,8 @@ private struct PushPrompt: View {
             }
             ErrorText(message: app.pushError)
         }
-        .padding(.vertical, 4)
+        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 16))
+        .alignmentGuide(.listRowSeparatorLeading) { _ in ThreadRow.textInset }
         .selectionDisabled()
     }
 }
@@ -246,6 +249,8 @@ struct ThreadRow: View {
     let thread: MailThread
     let folder: MailFolder
     let labels: [MailLabel]
+    /// 收到的最后一封已经回过了
+    let answered: Bool
     /// 多选时：选中没有；nil 表示不在多选
     let picked: Bool?
 
@@ -254,8 +259,13 @@ struct ThreadRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            ThreadRowMark(unread: thread.isUnread, picked: picked).frame(width: picked == nil ? 22 : 48, height: 42)
-            AvatarView(person: thread.face, verified: thread.verified).padding(.trailing, 12)
+            ThreadRowMark(unread: thread.isUnread, answered: answered, picked: picked).frame(width: picked == nil ? 22 : 48, height: 42)
+            AvatarView(person: thread.face, verified: thread.verified)
+                .overlay(alignment: .topLeading) {
+                    // 多选时左边是勾选圈，未读的蓝点移到头像上
+                    if picked != nil, thread.isUnread { Circle().fill(.tint).stroke(.background, lineWidth: 2).frame(width: 12, height: 12).offset(x: -2, y: -2) }
+                }
+                .padding(.trailing, 12)
             VStack(alignment: .leading, spacing: 2) {
                 ThreadRowHeader(title: thread.title(sentView: folder == .sent), count: thread.count, date: rowDate)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -264,21 +274,22 @@ struct ThreadRow: View {
                     if thread.hasAttachment { Image(systemName: "paperclip").font(.footnote).foregroundStyle(.secondary).accessibilityLabel("有附件") }
                     if thread.starred { Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow).accessibilityLabel("星标") }
                 }
-                Text(thread.snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(showsMailbox ? 1 : 2)
+                Text(thread.plainSnippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(showsMailbox ? 1 : 2)
                 ThreadRowFooter(mailbox: showsMailbox ? thread.mailbox : nil, labels: labels.filter { thread.labels.contains($0.id) }, failed: ["bounced", "rejected", "failed"].contains(thread.delivery))
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityHint(thread.isUnread ? Text("未读") : Text(""))
+        .accessibilityHint(thread.isUnread ? Text("未读") : answered ? Text("已回复") : Text(""))
     }
 
     private var rowDate: Date { folder == .snoozed ? thread.snoozeUntil ?? thread.date : thread.date }
     private var showsMailbox: Bool { if case .address = folder { false } else { true } }
 }
 
-/// 最左边：平时是未读的蓝点，多选时是勾选圈
+/// 最左边：未读是蓝点，已经回复过的是灰色箭头；多选时是勾选圈
 private struct ThreadRowMark: View {
     let unread: Bool
+    let answered: Bool
     let picked: Bool?
 
     var body: some View {
@@ -286,6 +297,8 @@ private struct ThreadRowMark: View {
             Image(systemName: picked ? "checkmark.circle.fill" : "circle").font(.title2).foregroundStyle(picked ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
         } else if unread {
             Circle().fill(.tint).frame(width: 10, height: 10)
+        } else if answered {
+            Image(systemName: "arrowshape.turn.up.left.fill").font(.system(size: 10)).foregroundStyle(.secondary)
         } else {
             Color.clear
         }
@@ -316,7 +329,7 @@ private struct ThreadRowFooter: View {
         HStack(spacing: 6) {
             if failed { Label("没有送达", systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red) }
             ForEach(labels.prefix(3)) { LabelChip(label: $0) }
-            if let mailbox { Text(mailbox).font(.footnote).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle) }
+            if let mailbox { Text(mailbox).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
         }
     }
 }

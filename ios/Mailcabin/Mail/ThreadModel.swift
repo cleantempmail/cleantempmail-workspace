@@ -7,6 +7,8 @@ import Observation
 final class ThreadModel {
     let id: String
     let trash: Bool
+    /// 看收到的还是自己发出的
+    let side: MailSide
     private(set) var detail: ThreadDetail?
     private(set) var error: String?
     private(set) var offline = false
@@ -21,14 +23,17 @@ final class ThreadModel {
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private var settled = false
 
-    init(id: String, trash: Bool, app: AppModel) {
+    init(id: String, trash: Bool, side: MailSide, app: AppModel) {
         self.id = id
         self.trash = trash
+        self.side = side
         self.app = app
     }
 
     var subject: String { detail?.messages.first { !$0.isBounce && !$0.subject.isEmpty }?.subject ?? detail?.messages.first?.subject ?? "" }
-    var last: MailMessage? { detail?.messages.last }
+    /// 这一页显示的邮件：只有一边
+    var visible: [MailMessage] { detail?.messages(for: side) ?? [] }
+    var last: MailMessage? { visible.last }
     /// 可以退订的最新一封
     var subscription: MailMessage? { detail?.messages.last { !$0.isSent && $0.unsubscribe != nil } }
 
@@ -37,8 +42,9 @@ final class ThreadModel {
     func load() async -> Bool {
         if detail == nil, let saved: ThreadDetail = await app.cache.load(.thread, id) { show(saved) }
         do {
-            let (id, trash) = (id, trash)
-            let fresh = try await app.call { try await $0.thread(id, trash: trash) }
+            // 看自己发的邮件不算看过对方的回信
+            let (id, trash, peek) = (id, trash, side == .sent)
+            let fresh = try await app.call { try await $0.thread(id, trash: trash, peek: peek) }
             show(fresh)
             error = nil
             offline = false
@@ -58,7 +64,7 @@ final class ThreadModel {
         let known = Set(detail?.messages.map(\.id) ?? [])
         if !settled {
             expanded.formUnion(fresh.messages.filter { !$0.isRead && !$0.isSent }.map(\.id))
-            if let last = fresh.messages.last { expanded.insert(last.id) }
+            if let last = fresh.messages(for: side).last { expanded.insert(last.id) }
             settled = true
         } else {
             expanded.formUnion(fresh.messages.filter { !known.contains($0.id) }.map(\.id))
@@ -93,6 +99,13 @@ final class ThreadModel {
     }
 
     func closeTranslation(_ message: String) { translations[message] = nil }
+
+    /// 单独点开了对方的回信：只把这一封标为已读
+    func markRead(_ message: String) async -> Bool {
+        guard let i = detail?.messages.firstIndex(where: { $0.id == message }), detail?.messages[i].isRead == false, detail?.messages[i].isSent == false else { return false }
+        detail?.messages[i].isRead = true
+        return (try? await app.call { try await $0.act(.read, onMessage: message) }) != nil
+    }
 
     /// 标星一封邮件：先改界面
     func setStar(_ on: Bool, message: String) async {

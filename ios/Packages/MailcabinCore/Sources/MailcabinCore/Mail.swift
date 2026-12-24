@@ -198,13 +198,16 @@ public struct MailMessage: Codable, Sendable, Identifiable, Hashable {
     public var attachments: [MailAttachment]
     public var deliveryStatus: String?
     public var deliveryDetail: String?
+    /// 邮件头里的编号，用来判断哪封回复了哪封
+    public var messageID: String?
+    public var inReplyTo: String?
 
     public var isSent: Bool { folder == "sent" }
     public var files: [MailAttachment] { attachments.filter { $0.inline != true } }
 
     private enum Keys: String, CodingKey {
         case id, thread_id, folder, mailbox, from_addr, from_name, reply_to, to_addrs, cc_addrs, bcc_addrs, subject, snippet, text, hasHtml, created_at, is_read, starred, spam, is_bounce, auth, list_unsub,
-             attachments, delivery_status, delivery_detail
+             attachments, delivery_status, delivery_detail, message_id, in_reply_to
     }
 
     public init(from decoder: any Decoder) throws {
@@ -234,6 +237,8 @@ public struct MailMessage: Codable, Sendable, Identifiable, Hashable {
         attachments = (try? c.decodeIfPresent([MailAttachment].self, forKey: .attachments)) ?? []
         deliveryStatus = text(.delivery_status).nonEmpty
         deliveryDetail = text(.delivery_detail).nonEmpty
+        messageID = text(.message_id).nonEmpty
+        inReplyTo = text(.in_reply_to).nonEmpty
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -263,6 +268,8 @@ public struct MailMessage: Codable, Sendable, Identifiable, Hashable {
         try c.encode(attachments, forKey: .attachments)
         try c.encodeIfPresent(deliveryStatus, forKey: .delivery_status)
         try c.encodeIfPresent(deliveryDetail, forKey: .delivery_detail)
+        try c.encodeIfPresent(messageID, forKey: .message_id)
+        try c.encodeIfPresent(inReplyTo, forKey: .in_reply_to)
     }
 }
 

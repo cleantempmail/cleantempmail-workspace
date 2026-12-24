@@ -6,23 +6,29 @@ import SwiftUI
 struct MessageCard: View {
     let model: ThreadModel
     let message: MailMessage
-    let remoteImages: Bool
-    let reply: (ReplyMode) -> Void
-    let write: (ComposeRequest) -> Void
+    let mail: MailModel
+    /// 单独看一封时不收起，也不显示操作菜单
+    var alwaysOpen = false
+    var reply: (ReplyMode) -> Void = { _ in }
+    var write: (ComposeRequest) -> Void = { _ in }
+    var block: (String) -> Void = { _ in }
+    var makeRule: () -> Void = {}
 
     var body: some View {
-        let open = model.expanded.contains(message.id)
+        let open = alwaysOpen || model.expanded.contains(message.id)
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 8) {
-                MessageHeader(message: message, open: open) { withAnimation(.snappy) { model.toggle(message.id) } }
-                if open {
-                    MessageMenu(message: message, reply: reply, star: { on in Task { await model.setStar(on, message: message.id) } }, translate: { Task { await model.translate(message.id) } })
+                MessageHeader(message: message, recipients: (message.to + message.cc).map { (model.detail?.named($0) ?? $0).display }, open: open) { if !alwaysOpen, model.visible.count > 1 { withAnimation(.snappy) { model.toggle(message.id) } } }
+                if open, !alwaysOpen {
+                    MessageMenu(message: message, blocked: mail.isBlocked(message.sender.address), ownDomains: mail.domains.map(\.name), reply: reply,
+                                star: { on in Task { await model.setStar(on, message: message.id) } }, translate: { Task { await model.translate(message.id) } },
+                                block: block, unblock: { Task { await mail.unblock(message.sender.address.lowercased()) } }, makeRule: makeRule)
                 }
             }
             if open {
                 MessageWarnings(message: message)
                 if let translation = model.translations[message.id] { AssistCard(title: "译文", state: translation) { model.closeTranslation(message.id) } }
-                MessageBody(message: message, allowImages: remoteImages, write: write)
+                MessageBody(message: message, allowImages: mail.app.remoteImages, write: write)
                 if !message.files.isEmpty { AttachmentGrid(message: message) }
             }
         }
@@ -32,6 +38,7 @@ struct MessageCard: View {
 
 private struct MessageHeader: View {
     let message: MailMessage
+    let recipients: [String]
     let open: Bool
     let toggle: () -> Void
     @State private var showingDetails = false
@@ -39,20 +46,20 @@ private struct MessageHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
-                AvatarView(person: message.sender, verified: !message.isSent && message.verification?.dmarc == "pass", size: 40)
+                if message.isSent { SentMark() } else { AvatarView(person: message.sender, verified: message.verification?.dmarc == "pass", size: 40) }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(message.isSent ? String(localized: "我") : message.sender.display).font(.headline).lineLimit(1)
+                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
                         if message.starred { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
                         Spacer(minLength: 4)
-                        Text(message.date, format: .listDate).font(.subheadline).foregroundStyle(.secondary)
+                        Text(message.date, format: .listDate).font(.subheadline).foregroundStyle(.secondary).layoutPriority(1)
                     }
                     if open {
                         Button {
                             withAnimation(.snappy) { showingDetails.toggle() }
                         } label: {
                             HStack(spacing: 3) {
-                                Text(recipientLine).lineLimit(1).truncationMode(.middle)
+                                Text(addressLine).lineLimit(1).truncationMode(.middle)
                                 Image(systemName: showingDetails ? "chevron.up" : "chevron.down").font(.caption2)
                             }
                             .font(.footnote)
@@ -72,9 +79,18 @@ private struct MessageHeader: View {
         }
     }
 
-    private var recipientLine: String {
-        let people = (message.to + message.cc).map(\.display)
-        return message.isSent ? String(localized: "发给 \(people.joined(separator: "、"))") : String(localized: "发给 \(message.mailbox)")
+    /// 收到的写谁发来的，发出的写发给了谁：一眼分得清方向
+    private var title: String {
+        message.isSent ? String(localized: "发给 \(recipients.joined(separator: "、"))") : message.sender.display
+    }
+
+    private var addressLine: String { message.isSent ? String(localized: "用 \(message.sender.address) 发出") : String(localized: "发给 \(message.mailbox)") }
+}
+
+/// 自己发出的邮件用蓝色纸飞机，不用头像
+private struct SentMark: View {
+    var body: some View {
+        Image(systemName: "paperplane.fill").font(.system(size: 16)).foregroundStyle(.white).frame(width: 40, height: 40).background(.tint, in: .circle).accessibilityHidden(true)
     }
 }
 
@@ -162,7 +178,7 @@ private struct MessageBody: View {
                 }
                 if let html {
                     MailWebView(html: html, showQuotes: showQuotes, client: app, info: $info, write: write)
-                        .frame(height: max(info.height, 40))
+                        .frame(height: max(info.height, 22))
                         .background(MailWebView.isPlain(html) ? .clear : .white)
                         .clipShape(.rect(cornerRadius: MailWebView.isPlain(html) ? 0 : 10))
                 } else {
@@ -238,26 +254,28 @@ private struct QuoteToggle: View {
     @Binding var on: Bool
 
     var body: some View {
-        Button {
-            on.toggle()
-        } label: {
-            Image(systemName: "ellipsis").font(.footnote.bold()).padding(.horizontal, 10).padding(.vertical, 7).background(.fill.tertiary, in: .capsule)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(on ? "收起引用的内容" : "显示引用的内容")
+        Button(on ? "收起引用的内容" : "显示引用的内容") { on.toggle() }.font(.subheadline).buttonStyle(.plain).foregroundStyle(.tint)
     }
 }
 
 /// 单封邮件的操作。整个会话的常用操作在屏幕底部，这里不再重复放按钮
 private struct MessageMenu: View {
     let message: MailMessage
+    let blocked: Bool
+    let ownDomains: [String]
     let reply: (ReplyMode) -> Void
     let star: (Bool) -> Void
     let translate: () -> Void
+    let block: (String) -> Void
+    let unblock: () -> Void
+    let makeRule: () -> Void
     @Environment(AppModel.self) private var app
     @State private var original: URL?
+    @State private var confirmingBlock = false
 
     var body: some View {
+        let address = message.sender.address.lowercased()
+        let domain = address.split(separator: "@").last.map(String.init) ?? ""
         Menu {
             Button("回复", systemImage: "arrowshape.turn.up.left") { reply(.reply) }
             if message.to.count + message.cc.count > 1 { Button("全部回复", systemImage: "arrowshape.turn.up.left.2") { reply(.replyAll) } }
@@ -267,12 +285,23 @@ private struct MessageMenu: View {
             if !message.isSent {
                 Button("翻译", systemImage: "character.bubble", action: translate)
                 Button("原始邮件", systemImage: "doc.plaintext") { Task { await openOriginal() } }
+                Divider()
+                Button("为这类邮件建规则…", systemImage: "wand.and.stars", action: makeRule)
+                if blocked { Button("取消屏蔽", systemImage: "hand.raised.slash", action: unblock) } else { Button("屏蔽发件人…", systemImage: "hand.raised", role: .destructive) { confirmingBlock = true } }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 32, height: 28).contentShape(.rect)
+            Image(systemName: "ellipsis").font(.body.weight(.medium)).foregroundStyle(Color(.secondaryLabel)).frame(width: 32, height: 28).contentShape(.rect)
         }
-        .tint(.secondary)
         .accessibilityLabel("更多")
+        .confirmationDialog("屏蔽 \(message.sender.display)？", isPresented: $confirmingBlock, titleVisibility: .visible) {
+            Button("屏蔽 \(address)", role: .destructive) { block(address) }
+            // 公共邮箱和自己的域名不提供整个屏蔽
+            if !domain.isEmpty, !BlockedSender.isShared(domain: domain), !ownDomains.contains(domain) {
+                Button("屏蔽 @\(domain) 的所有人", role: .destructive) { block("@" + domain) }
+            }
+        } message: {
+            Text("以后的来信直接进垃圾邮件，这封也会移过去。可以在「设置 → 屏蔽名单」里取消。")
+        }
         .quickLookPreview($original)
     }
 

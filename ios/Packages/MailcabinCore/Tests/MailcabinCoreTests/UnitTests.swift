@@ -222,3 +222,38 @@ private func message(_ json: String) throws -> MailMessage { try JSONDecoder().d
         #expect(!TimePreset.all(.send, now: monday, calendar: calendar).contains { $0.name == .laterToday })
     }
 }
+
+@Suite("规则和屏蔽") struct RuleTests {
+    @Test("用户填的屏蔽对象", arguments: [
+        ("GitHub.com", "@github.com"), (" @github.com ", "@github.com"), ("A.b+c@GitHub.com", "a.b+c@github.com"), ("小明 <ming@y.com>", "ming@y.com"),
+        ("mail.a-b.co.uk", "@mail.a-b.co.uk"), ("github", nil), ("a@b", nil), ("@", nil), ("", nil), ("a b@c.com", nil), ("a@@b.com", nil),
+    ] as [(String, String?)]) func pattern(text: String, want: String?) { #expect(BlockedSender.pattern(from: text) == want) }
+
+    @Test("域名屏蔽只管这个域名本身；公共邮箱不提供整域屏蔽") func covers() {
+        let domain = BlockedSender(pattern: "@spam.com")
+        #expect(domain.covers("a@SPAM.com") && !domain.covers("a@notspam.com") && !domain.covers("a@mail.spam.com"))
+        #expect(BlockedSender(pattern: "a@b.com").covers("A@b.com") && !BlockedSender(pattern: "a@b.com").covers("c@b.com"))
+        #expect(BlockedSender.isShared(domain: "Gmail.com") && !BlockedSender.isShared(domain: "shop.com"))
+    }
+
+    @Test("服务端多出来的条件类型不会让列表打不开，保存时原样带回；没填的条件去掉") func rule() throws {
+        let json = #"[{"id":"r1","name":"旧规则","enabled":0,"match_all":1,"conditions":[{"field":"size","op":"over","value":"10"},{"field":"has_attachment","value":"true"}],"actions":{"star":true,"labels":["l1"],"forward":"a@b.co"},"sort":3,"hits":7}]"#
+        let rule = try #require(try JSONDecoder().decode([MailRule].self, from: Data(json.utf8)).first)
+        #expect(!rule.enabled && rule.matchAll && rule.flags == [.star] && rule.labels == ["l1"] && rule.forward == "a@b.co" && rule.hits == 7 && rule.hasAction)
+        let sent = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(rule)) as? [String: Any])
+        #expect(sent["enabled"] as? Bool == false && sent["sort"] as? Int == 3)
+        #expect((sent["conditions"] as? [[String: String]])?.first == ["field": "size", "op": "over", "value": "10"])
+        var draft = MailRule(conditions: [.init(.from, .contains, " x "), .init(.subject), .init(.attachment)])
+        #expect(!draft.hasAction && draft.cleaned.conditions.map(\.value) == ["x", ""])
+        draft.forward = " Me@B.co "
+        #expect(draft.cleaned.forward == "me@b.co" && draft.hasAction)
+    }
+}
+
+@Test("列表摘要去掉引用原文；整段都是引用时保留", arguments: [
+    ("好的 On Wed, Dec 23, 2026 at 5:01 PM, Jack <a@b.c> wrote: 在吗", "好的"), ("可以，我开车。 在 2026年12月22日 10:00，王小明 <ming@friend.test> 写道： > 八点", "可以，我开车。"),
+    ("收到 ------------------ 原始邮件 ------------------ 发件人", "收到"), ("On Monday we ship", "On Monday we ship"), ("On Wed, Dec 23, 2026 at 5:01 PM, Jack wrote: hi", "On Wed, Dec 23, 2026 at 5:01 PM, Jack wrote: hi"),
+]) func snippet(raw: String, want: String) throws {
+    let json = try JSONSerialization.data(withJSONObject: ["thread_id": "t", "snippet": raw])
+    #expect(try JSONDecoder().decode(MailThread.self, from: json).plainSnippet == want)
+}

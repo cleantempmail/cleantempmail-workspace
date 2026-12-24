@@ -74,7 +74,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let finish = Finish(done)
         Task { @MainActor in
             if let thread, let quick = MailNotifications.actions[action] {
-                try? await self.model.call { try await $0.act(quick, on: [thread]) }
+                try? await self.model.call {
+                    // 通知都是收到的邮件：删除时不动「已发送」里自己的回复
+                    if quick == .trash { _ = try await $0.trash(thread: thread, side: .received) } else { try await $0.act(quick, on: [thread]) }
+                }
                 self.model.pushArrived()
             } else if action == UNNotificationDefaultActionIdentifier {
                 self.model.pendingThread = thread

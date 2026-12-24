@@ -135,13 +135,12 @@ struct SelectionBar: View {
     var body: some View {
         let unread = threads.contains(where: \.isUnread)
         Group {
-            if let primary = ThreadAction.primary(in: folder) { button(primary) }
-            Spacer()
+            // 顺序和邮件页的底部一致
             button(.remove(in: folder))
-            Spacer()
+            if let primary = ThreadAction.primary(in: folder) { button(primary) }
             button(unread ? .read : .unread)
             Spacer()
-            Menu("更多", systemImage: "ellipsis.circle") {
+            Menu("更多", systemImage: "ellipsis") {
                 ThreadMenu(threads: threads, folder: folder, act: { action, _ in act(action) }, choose: choose)
             }
         }
