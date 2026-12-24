@@ -252,6 +252,26 @@ auth.post("/app/session", async (c) => {
   return c.json({ session, expiresAt: now() + APP_SESSION_TTL, email: who.email, claimed: who.claimed });
 });
 
+// 生成代码或点了确认之后，账户可能已经换人或停用
+async function stillAllowed(env: Env, userId: string): Promise<boolean> {
+  if (userId.startsWith("member:")) return Boolean(await env.DB.prepare("SELECT 1 FROM members WHERE id = ? AND disabled = 0").bind(userId.slice(7)).first());
+  return (await getSetting(env, "owner_user_id")) === userId;
+}
+
+// 用手机扫码登录网页版。登录页自己生成随机数，二维码里只放它的哈希；手机确认时登记这个哈希（见 routes/devices.ts），
+// 登录页每隔两三秒拿随机数来换会话。看到二维码的人算不出随机数，抢不走登录；手机确认之前这里不写数据库
+auth.post("/web-login", async (c) => {
+  const { secret } = await c.req.json<{ secret?: string }>().catch(() => ({}) as { secret?: string });
+  if (!/^[0-9a-f]{64}$/.test(String(secret ?? ""))) return c.json({ error: "请求格式错误" }, 400);
+  const hash = "web:" + (await sha256hex(secret!));
+  if (!(await c.env.DB.prepare("SELECT 1 FROM pairings WHERE hash = ? AND expires_at > ?").bind(hash, now()).first())) return c.json({ ok: false });
+  const row = await c.env.DB.prepare("DELETE FROM pairings WHERE hash = ? RETURNING user_id, email").bind(hash).first<{ user_id: string; email: string | null }>();
+  if (!row) return c.json({ ok: false });
+  if (!(await stillAllowed(c.env, row.user_id))) return c.json({ error: "这个账户已经不能登录" }, 403);
+  await createSession(c, row.user_id, row.email, null);
+  return c.json({ ok: true });
+});
+
 // 扫码登录：已登录的网页或手机生成一次性代码（见 routes/devices.ts），新设备扫码后来这里换会话。
 // 代码是 32 字节随机数，猜不出来；只能用一次，两分钟有效
 auth.post("/pair", async (c) => {
@@ -259,11 +279,7 @@ auth.post("/pair", async (c) => {
   if (!/^[0-9a-f]{64}$/.test(String(code ?? ""))) return c.json({ error: "二维码不对，请重新扫一次" }, 400);
   const row = await c.env.DB.prepare("DELETE FROM pairings WHERE hash = ? RETURNING user_id, email, expires_at").bind(await sha256hex(code!)).first<{ user_id: string; email: string | null; expires_at: number }>();
   if (!row || row.expires_at < now()) return c.json({ error: "二维码已失效，请在原来的设备上重新生成" }, 400);
-  // 生成之后账户可能已经换人或停用
-  const ok = row.user_id.startsWith("member:")
-    ? await c.env.DB.prepare("SELECT 1 FROM members WHERE id = ? AND disabled = 0").bind(row.user_id.slice(7)).first()
-    : (await getSetting(c.env, "owner_user_id")) === row.user_id;
-  if (!ok) return c.json({ error: "这个账户已经不能登录" }, 403);
+  if (!(await stillAllowed(c.env, row.user_id))) return c.json({ error: "这个账户已经不能登录" }, 403);
   const session = await insertSession(c, row.user_id, row.email, null, APP_SESSION_TTL);
   return c.json({ session, expiresAt: now() + APP_SESSION_TTL, email: row.email });
 });

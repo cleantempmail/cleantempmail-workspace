@@ -301,6 +301,13 @@ private func message(_ json: String) throws -> MailMessage { try JSONDecoder().d
     let code = String(repeating: "0f", count: 32)
     #expect(PairingCode("mailcabin://pair?u=https%3A%2F%2Fmail.example.com&c=\(code)")?.server.absoluteString == "https://mail.example.com")
     for bad in ["https://pair?u=https://a.com&c=\(code)", "mailcabin://pair?u=https://a.com&c=123", "mailcabin://pair?c=\(code)", "mailcabin://other?u=https://a.com&c=\(code)"] { #expect(PairingCode(bad) == nil, "\(bad)") }
+    let web = WebLoginCode("mailcabin://web?u=https%3A%2F%2Fmail.example.com&c=\(code)&d=Chrome%3B%20macOS")
+    #expect(web?.browser == "Chrome · macOS" && PairingCode("mailcabin://web?u=https%3A%2F%2Fmail.example.com&c=\(code)") == nil)
+    #expect(WebLoginCode("mailcabin://web?u=https%3A%2F%2Fmail.example.com&c=\(code)&d=%E4%BD%A0%E7%9A%84%E7%94%B5%E8%84%91%3B%20Safari")?.browser == "Safari", "二维码里随便写的字不显示")
+    for bad in ["mailcabin://pair?u=https://a.com&c=\(code)", "mailcabin://web?u=https://a.com&c=1", "https://web?u=https://a.com&c=\(code)"] { #expect(WebLoginCode(bad) == nil, "\(bad)") }
+    let mine = MailboxAccount(deployment: .existing(URL(string: "https://mail.example.com")!), domain: "example.com", email: nil, canSendToAnyone: true, session: "x")
+    #expect(web?.belongs(to: mine) == true)
+    #expect(WebLoginCode("mailcabin://web?u=https%3A%2F%2Fevil.example.com&c=\(code)")?.belongs(to: mine) == false)
     #expect(MailboxClient.loginLink(from: "https://mail.example.com/auth/magic/\(code)")?.server.host() == "mail.example.com")
     #expect(MailboxClient.loginLink(from: "https://mail.example.com/") == nil)
 }

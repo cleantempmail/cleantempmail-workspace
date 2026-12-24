@@ -122,32 +122,49 @@ struct MemberLoginView: View {
 }
 
 /// 用相机扫登录二维码
+/// 登录手机：扫另一台已登录的设备上显示的二维码
 struct ScanView: View {
     let found: (PairingCode) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var wrong = false
 
     var body: some View {
         NavigationStack {
-            Group {
-                if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
-                    Scanner { text in if let code = PairingCode(text) { found(code) } else { wrong = true } }
-                        .ignoresSafeArea()
-                        .overlay(alignment: .bottom) {
-                            Text(wrong ? "这不是 Mailcabin 的登录二维码" : "对准网页版或另一台手机上的登录二维码")
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 12)
-                                .floating()
-                                .padding(.bottom, 40)
-                        }
-                } else {
-                    ContentUnavailableView("现在不能使用相机", systemImage: "camera", description: Text("请在系统「设置 → 隐私与安全性 → 相机」里允许 Mailcabin 使用相机。也可以用系统的「相机」直接扫二维码。"))
+            ScannerPane(hint: "对准网页版或另一台手机上的登录二维码") { text in
+                if let code = PairingCode(text) {
+                    found(code)
+                    return nil
                 }
+                return WebLoginCode(text) == nil ? "这不是 Mailcabin 的登录二维码" : "这是用来登录网页版的。请扫「设置 → 登录设备」里的二维码"
             }
             .navigationTitle("扫码登录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+    }
+}
+
+/// 相机画面加一句提示。read 认得这个二维码就返回 nil，不认得就返回要告诉用户的话
+struct ScannerPane: View {
+    let hint: LocalizedStringKey
+    let read: (String) -> LocalizedStringKey?
+    @State private var problem: LocalizedStringKey?
+
+    var body: some View {
+        if DataScannerViewController.isSupported, DataScannerViewController.isAvailable {
+            Scanner { problem = read($0) }
+                .ignoresSafeArea()
+                .overlay(alignment: .bottom) {
+                    Text(problem ?? hint)
+                        .font(.subheadline.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .floating(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 40)
+                }
+        } else {
+            ContentUnavailableView("现在不能使用相机", systemImage: "camera", description: Text("请在系统「设置 → 隐私与安全性 → 相机」里允许 Mailcabin 使用相机。也可以用系统的「相机」直接扫二维码。"))
         }
     }
 

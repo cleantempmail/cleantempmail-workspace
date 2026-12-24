@@ -37,12 +37,24 @@ devices.post("/devices/revoke-others", async (c) => {
   return c.json({ ok: true });
 });
 
+// 手机扫了网页登录页上的二维码并确认：让那个页面登录（见 auth.ts 的 /web-login）
+devices.post("/web-login", async (c) => {
+  const s = c.get("session");
+  const { code } = await c.req.json<{ code?: string }>().catch(() => ({}) as { code?: string });
+  if (!/^[0-9a-f]{64}$/.test(String(code ?? ""))) return c.json({ error: "二维码不对，请重新扫一次" }, 400);
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM pairings WHERE expires_at < ?").bind(now()),
+    c.env.DB.prepare("INSERT INTO pairings (hash, user_id, email, expires_at) VALUES (?, ?, ?, ?) ON CONFLICT(hash) DO NOTHING").bind("web:" + code, s.userId, s.email, now() + PAIR_TTL),
+  ]);
+  return c.json({ ok: true });
+});
+
 // 生成扫码登录的一次性代码。同一个人再次生成时，之前没用的作废
 devices.post("/pair", async (c) => {
   const s = c.get("session");
   const code = randomId(32);
   await c.env.DB.batch([
-    c.env.DB.prepare("DELETE FROM pairings WHERE user_id = ? OR expires_at < ?").bind(s.userId, now()),
+    c.env.DB.prepare("DELETE FROM pairings WHERE (user_id = ? AND hash NOT LIKE 'web:%') OR expires_at < ?").bind(s.userId, now()),
     c.env.DB.prepare("INSERT INTO pairings (hash, user_id, email, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256hex(code), s.userId, s.email, now() + PAIR_TTL),
   ]);
   const origin = new URL(c.req.url).origin;

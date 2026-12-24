@@ -572,6 +572,27 @@ struct FakeCloudflareTests {
         #expect(try await mailbox.security().hasPassword)
     }
 
+    @Test("扫网页版登录页的二维码：手机确认后网页才能登录") func webLogin() async throws {
+        try await fake.control("__reset")
+        let ready = try await open()
+        #expect(try await ready.mailbox.me().hasWebLogin)
+        let secret = String(repeating: "7e", count: 32)
+        let hash = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
+        let code = try #require(WebLoginCode("mailcabin://web?u=\(ready.deployment.url.absoluteString)&c=\(hash)"))
+        #expect(code.server.host() == ready.deployment.url.host())
+        func page() async throws -> String {
+            var request = URLRequest(url: ready.deployment.url.appending(path: "auth/web-login"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(#"{"secret":"\#(secret)"}"#.utf8)
+            return String(decoding: try await fake.http.send(request).0, as: UTF8.self)
+        }
+        #expect(try await page().contains("false"))
+        try await ready.mailbox.confirmWebLogin(code.code)
+        #expect(try await page().contains("true"))
+        #expect(try await ready.mailbox.devices().count == 2)
+    }
+
     @Test("扫码登录另一台手机；设备列表里移除后立即退出；粘贴成员的登录链接") func devices() async throws {
         try await fake.control("__reset")
         let ready = try await open()
