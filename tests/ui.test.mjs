@@ -232,6 +232,40 @@ describe("设置", () => {
     await page.context().close();
   });
 
+  test("登录页：手机扫码确认后自动登录；应用开通的邮箱直接显示二维码", async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "zh-CN" });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(BASE);
+    await page.click("[data-scan]");
+    await page.waitForSelector(".web-login svg.qr path");
+    const url = new URL(await page.locator(".web-login").getAttribute("data-url"));
+    assert.equal(url.searchParams.get("u"), BASE);
+    assert.match(url.searchParams.get("d"), /Chrome/);
+    const phone = await new Client().login();
+    await phone.api("/web-login", { body: { code: url.searchParams.get("c") } });
+    await page.waitForSelector(".row:not(.skeleton)");
+    await ctx.close();
+
+    const managed = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "zh-CN" });
+    const p2 = await managed.newPage();
+    p2.on("pageerror", (e) => errors.push(e.message));
+    await p2.route("**/api/me", async (r) => {
+      const res = await r.fetch();
+      await r.fulfill({ response: res, json: { ...(await res.json()), appManaged: true, passwordLogin: false, passkeyLogin: false, devLogin: false, oauthConfigured: false, memberLogin: false, canManage: false } });
+    });
+    await p2.goto(BASE);
+    await p2.waitForSelector(".web-login svg.qr path");
+    // 域名页不再说授权过期、也不给点了没用的登录链接
+    await managed.request.get(BASE + "/auth/login");
+    await p2.goto(BASE + "/#/domains");
+    await p2.reload();
+    await p2.waitForSelector("text=请在手机上的 Mailcabin 里操作");
+    assert.equal(await p2.locator('a[href="/auth/login"]').count(), 0);
+    await managed.close();
+  });
+
   test("导入 mbox 文件", async () => {
     const page = await open();
     await page.goto(BASE + "/#/settings/data");

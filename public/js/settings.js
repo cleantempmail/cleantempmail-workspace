@@ -676,7 +676,7 @@ async function delivery(body) {
   body.innerHTML = `
     <section class="set-card">
       <div class="set-row"><div><b>投递状态</b><span>通过 Cloudflare 的分析接口查询每封外发邮件是否送达（仅 Cloudflare Email Sending）。每 15 分钟自动更新一次，已发送邮件上会显示「已送达 / 退信」。</span></div>
-        ${s.analyticsScope === true ? `<span class="status ok">已启用</span>` : s.analyticsScope === false ? `<span class="status warn">缺少权限</span>` : `<span class="status off">需要重新登录</span>`}</div>
+        ${s.analyticsScope === true ? `<span class="status ok">已启用</span>` : s.analyticsScope === false ? `<span class="status warn">缺少权限</span>` : `<span class="status off">${store.me.appManaged ? "在手机应用里更新" : "需要重新登录"}</span>`}</div>
       ${
         s.analyticsScope === false
           ? `<div class="set-sub"><div class="notice warn sm">${icon("alert")}<span>需要在 Cloudflare 的 OAuth 客户端中勾选 <code>analytics.read</code>（Analytics Read），然后<a href="/auth/login">重新登录</a>。退信通知不受影响，仍会自动识别。</span></div></div>`
@@ -990,7 +990,9 @@ async function system(body) {
       <div class="set-row"><div><b>版本</b><span>当前 ${esc(st.version.version)}${st.version.latest ? ` · 最新 ${esc(st.version.latest)}` : ""}。<a href="${esc(st.version.changelog)}" target="_blank" rel="noopener">更新说明</a></span></div>
         <span class="status ${st.version.updateAvailable ? "warn" : "ok"}">${st.version.updateAvailable ? "有新版本" : "已是最新"}</span></div>
       ${
-        st.version.updateAvailable
+        st.version.updateAvailable && store.me.appManaged
+          ? `<div class="set-sub muted small">请在手机上的 Mailcabin 里更新：打开「设置 → 更新和移除」。没有看到更新的话，先把应用升级到最新版。</div>`
+          : st.version.updateAvailable
           ? `<div class="set-sub muted small">一键部署的：打开你 GitHub 上的这个仓库 → <b>Actions</b> → <b>Update from upstream</b> → <b>Run workflow</b>，Cloudflare 会自动重新部署。命令行部署的：<code>git pull</code> 后运行 <code>npm run update</code>。</div>`
           : ""
       }
@@ -1074,7 +1076,7 @@ async function account(body) {
       }
     </section>
     <section class="set-card">
-      <div class="set-row"><div><b>Cloudflare API 令牌</b><span>用于列出域名、配置收件和发件。只保存在你的数据库里（加密）。权限不够或令牌被撤销时，可以在这里更换。</span></div>
+      <div class="set-row"><div><b>Cloudflare API 令牌</b><span>${store.me.appManaged ? "可以不填：域名在手机上的 Mailcabin 里管理。想在网页版里管理域名、查看用量时才需要。" : "用于列出域名、配置收件和发件。只保存在你的数据库里（加密）。权限不够或令牌被撤销时，可以在这里更换。"}</span></div>
         <span class="status ${a.cfToken ? (a.cfTokenMissing?.length ? "warn" : "ok") : "off"}">${a.cfToken ? (a.cfTokenMissing?.length ? "缺少权限" : "已连接") : "未设置"}</span></div>
       ${
         a.cfTokenMissing?.length
@@ -1089,7 +1091,7 @@ async function account(body) {
         <details class="perm-list"><summary>需要的权限</summary>${tokenPermsHtml()}</details>
       </form>
     </section>
-    <section class="set-card">
+    <section class="set-card" ${store.me.appManaged && !a.oauthConfigured ? "hidden" : ""}>
       <div class="set-row"><div><b>Cloudflare OAuth 登录（可选）</b><span>${
         a.oauthConfigured ? "已配置：登录页会显示「使用 Cloudflare 登录」。" : "未配置。需要的话，按 README 创建私有 OAuth 客户端并添加两个 Secret 即可。"
       }</span></div><span class="status ${a.oauthConfigured ? "ok" : "off"}">${a.oauthConfigured ? "已配置" : "未配置"}</span></div>

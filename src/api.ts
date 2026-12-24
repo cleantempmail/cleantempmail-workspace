@@ -17,7 +17,11 @@ import { VERSION } from "./version";
 export const api = new Hono<AppEnv>();
 
 api.onError((err, c) => {
-  if (err instanceof ReauthError) return c.json({ error: err.message, code: "reauth" }, 401);
+  if (err instanceof ReauthError) {
+    // 手机应用开通的邮箱不保存 Cloudflare 授权，网页版里没法重新登录 Cloudflare
+    const onPhone = c.env.DEPLOYED_BY === "mailcabin-app" && !c.req.header("x-device");
+    return c.json({ error: onPhone ? "这一项要用 Cloudflare 授权，请在手机上的 Mailcabin 里操作" : err.message, code: "reauth" }, 401);
+  }
   if (err instanceof SendError) return c.json({ error: err.message, code: err.code }, 400);
   if (err instanceof RestoreError) return c.json({ error: err.message, code: "restore_failed" }, 409);
   if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
@@ -64,6 +68,7 @@ api.get("/me", async (c) => {
     optionalScopes: OPTIONAL_SCOPES,
     limits: LIMITS,
     ai: Boolean(c.env.AI),
+    appManaged: c.env.DEPLOYED_BY === "mailcabin-app", // 由手机应用开通：域名在手机上管理，登录页优先显示扫码
     version: session ? VERSION : undefined, // 手机应用据此判断有哪些功能；没登录时不公开
   });
 });

@@ -523,6 +523,42 @@ describe("手机应用", () => {
     sql(`DELETE FROM sessions WHERE id = '${hash}'`);
   });
 
+  test("手机扫码登录网页版：确认前不能登录；只有登录页自己的随机数能换登录，用一次就失效", async () => {
+    const secret = "5a".repeat(32);
+    const code = createHash("sha256").update(secret).digest("hex"); // 二维码里只有它
+    const page = (s, headers) => app("/auth/web-login", { body: { secret: s }, headers });
+    assert.deepEqual((await page(secret)).data, { ok: false }, "手机还没确认");
+    assert.equal((await page("abc")).status, 400);
+    assert.equal((await app("/api/web-login", { body: { code } })).status, 401, "没登录的人不能确认");
+
+    const session = "c".repeat(64);
+    const id = createHash("sha256").update(session).digest("hex");
+    sql(`INSERT INTO sessions (id, user_id, email, expires_at, created_at) VALUES ('${id}', 'dev-user', 'me@example.com', 9999999999, 1)`);
+    assert.equal((await app("/api/web-login", { session, body: { code: "x" } })).status, 400);
+    assert.equal((await app("/api/web-login", { session, body: { code }, headers: { Origin: "https://evil.test" } })).status, 403, "别的网站不能替你确认");
+    assert.equal((await app("/api/web-login", { session, body: { code } })).status, 200);
+    await c.api("/pair", { body: {} }); // 同时生成手机登录码，不影响正在等的网页
+    assert.deepEqual((await page(code)).data, { ok: false }, "看到二维码的人登录不了");
+    assert.equal((await app("/auth/pair", { body: { code } })).status, 400, "也不能当成手机登录码用");
+    assert.equal((await app("/auth/pair", { body: { code: secret } })).status, 400);
+
+    const done = await page(secret, { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0 Safari/537.36" });
+    assert.deepEqual(done.data, { ok: true }, "只告诉页面成功了，会话只放在 Cookie 里");
+    assert.deepEqual((await page(secret)).data, { ok: false }, "用过就失效");
+    const list = (await app("/api/devices", { session })).data;
+    assert.ok(list.some((d) => /Chrome/.test(d.device ?? "")), "登录设备里能看到这台电脑");
+
+    // 过期、账户停用
+    const again = async () => assert.equal((await app("/api/web-login", { session, body: { code } })).status, 200);
+    await again();
+    sql("UPDATE pairings SET expires_at = 1 WHERE hash LIKE 'web:%'");
+    assert.deepEqual((await page(secret)).data, { ok: false }, "过期无效");
+    await again();
+    sql("UPDATE pairings SET user_id = 'member:gone' WHERE hash LIKE 'web:%'");
+    assert.equal((await page(secret)).status, 403);
+    sql(`DELETE FROM sessions WHERE id = '${id}'`);
+  });
+
   test("按附件名搜索：新邮件马上能搜到，以前的邮件由定时任务补上", async () => {
     await deliver(mail({ to: HR, subject: "看附件", text: "正文没有提到", attachments: [{ name: "年度报价单_v7.pdf", type: "application/pdf", data: "x" }] }), HR);
     const hits = async (q) => (await threads(`view=inbox&q=${encodeURIComponent(q)}`)).filter((t) => t.subject === "看附件").length;

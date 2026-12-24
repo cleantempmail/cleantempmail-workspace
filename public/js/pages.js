@@ -1,4 +1,5 @@
 // 页面：登录、首次配置、域名管理（含健康检查）、地址管理
+import { qrSvg } from "./qr.js";
 import { api, authApi } from "./api.js";
 import { icon } from "./icons.js";
 import { loginWithPasskey, passkeySupported } from "./passkey.js";
@@ -101,7 +102,8 @@ export function renderLogin(root) {
     <div class="auth-panel">
       <div class="auth-card">
         <h2>登录 Workspace</h2>
-        <p class="muted">管理员登录</p>
+        <p class="muted">${store.me.appManaged ? "用手机扫码登录" : "管理员登录"}</p>
+        ${store.me.appManaged ? `<div class="web-login"></div>` : ""}
         ${
           store.me.passwordLogin
             ? `<form class="admin-login" novalidate>
@@ -117,6 +119,7 @@ export function renderLogin(root) {
             ? `<a class="btn ${store.me.passwordLogin ? "" : "primary"} lg block" href="/auth/login">${icon("cloud")}使用 Cloudflare 登录</a>`
             : ""
         }
+        ${store.me.appManaged ? "" : `<div class="web-login"><button class="btn lg block" data-scan>${icon("phone")}用手机扫码登录</button></div>`}
         ${store.me.devLogin ? `<p class="small muted center-text">本地开发模式：将跳过 OAuth</p>` : ""}
         ${
           store.me.memberLogin
@@ -157,6 +160,9 @@ export function renderLogin(root) {
       }
     };
   }
+  const scan = root.querySelector(".web-login");
+  if (store.me.appManaged) showWebLogin(scan);
+  else scan.querySelector("[data-scan]").onclick = () => showWebLogin(scan);
   root.querySelector("[data-forgot]")?.addEventListener("click", () => resetPasswordModal());
   root.querySelector("[data-passkey]")?.addEventListener("click", async (e) => {
     // await 之后 e.currentTarget 已经是 null：先记下按钮（否则取消通行密钥时按钮一直不可用、也不提示）
@@ -181,6 +187,44 @@ export function renderLogin(root) {
     await fetch("/auth/magic", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) }).catch(() => {});
     form.innerHTML = `<div class="notice info">${icon("mail")}<span>如果 <b>${esc(email)}</b> 是团队成员，登录链接已发到这个邮箱（15 分钟内有效）。</span></div>`;
   };
+}
+
+// 用手机扫码登录：随机数只留在这个页面里，二维码里放它的哈希。手机确认后，拿随机数换登录
+const WEB_LOGIN_TTL = 180_000;
+async function showWebLogin(box) {
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const code = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)));
+  const ua = navigator.userAgent;
+  const phone = /iPhone|iPad/.test(ua);
+  const os = phone ? "iPhone" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+  const link = `mailcabin://web?u=${encodeURIComponent(location.origin)}&c=${code}`;
+  const url = `${link}&d=${encodeURIComponent([browser, os].filter(Boolean).join("; "))}`;
+  let qr;
+  try {
+    qr = qrSvg(url, "登录二维码");
+  } catch {
+    qr = qrSvg(link, "登录二维码"); // 网址太长时不带浏览器名字
+  }
+  // 就在手机上打开网页版时没法扫自己：直接跳到应用里确认
+  box.innerHTML = `<div class="pair">${phone ? `<a class="btn primary lg block" href="${esc(url)}">${icon("phone")}在 Mailcabin 中确认登录</a>` : qr}
+    <p class="muted small">${phone ? "确认后回到这个页面，会自动登录。" : "用 iPhone 的相机扫描，或在 Mailcabin 的「设置 → 网页版」里扫描，然后在手机上确认。"}</p></div>`;
+  box.dataset.url = url;
+  const until = Date.now() + WEB_LOGIN_TTL;
+  while (box.isConnected && box.dataset.url === url) {
+    await new Promise((r) => setTimeout(r, 2500));
+    if (document.hidden) continue; // 页面在后台时不查；回到前台后接着查
+    if (Date.now() > until) {
+      box.innerHTML = `<div class="pair"><p class="muted">二维码已过期</p><button class="btn block">${icon("refresh")}重新生成</button></div>`;
+      box.querySelector("button").onclick = () => showWebLogin(box);
+      return;
+    }
+    const res = await fetch("/auth/web-login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret }) }).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    if (data?.ok) return location.reload();
+    if (data?.error) return toast(data.error, { type: "error" });
+  }
 }
 
 // 忘记密码：粘贴同一个 Cloudflare 账户的 API 令牌，重新设置密码
@@ -371,7 +415,13 @@ export async function renderDomainsPage(el) {
       <div><h1>域名管理</h1><p class="muted">每个域名默认开启 Catch-all：发到任意地址的邮件都会进入收件箱。</p></div>
       ${admin ? `<button class="btn primary" data-add ${store.me.canManage ? "" : "disabled"}>${icon("plus")}添加域名</button>` : ""}
     </div>
-    ${admin && !store.me.canManage ? `<div class="notice warn">${icon("alert")}<span>Cloudflare 授权已过期，管理域名需要 <a href="/auth/login">重新登录</a>。收发邮件不受影响。</span></div>` : ""}
+    ${admin && !store.me.canManage ? `<div class="notice warn">${icon("alert")}<span>${
+      store.me.appManaged
+        ? "这个邮箱是用手机应用开通的，添加和管理域名请在手机上的 Mailcabin 里操作。"
+        : store.me.oauthConfigured
+          ? `Cloudflare 授权已过期，管理域名需要 <a href="/auth/login">重新登录</a>。收发邮件不受影响。`
+          : `没有可用的 Cloudflare 授权。请在 <a href="#/settings/account">账户与安全</a>里添加 API 令牌。收发邮件不受影响。`
+    }</span></div>` : ""}
     ${
       domains.length
         ? `<div class="domain-grid">${domains
