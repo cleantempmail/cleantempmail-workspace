@@ -64,6 +64,7 @@ struct SettingsView: View {
                         NavigationLink { ServiceView() } label: { SettingsLabel(title: "更新和移除", icon: "arrow.triangle.2.circlepath", color: .blue, value: app.serviceNeedsUpdate ? String(localized: "有新版本") : "") }
                     }
                 }
+                AboutSection()
                 Section {
                     Button(app.isDemo ? "退出演示" : "退出登录", role: .destructive) { confirmingLogout = true }
                         .confirmationDialog(app.isDemo ? "退出演示？" : "退出登录？", isPresented: $confirmingLogout) {

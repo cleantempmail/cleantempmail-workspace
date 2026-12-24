@@ -94,6 +94,12 @@ final class AppModel {
         connect(DemoTransport.account)
     }
     var isDemo: Bool { account?.isDemo == true }
+    #if DEBUG
+    /// 做商店截图时不显示「这是演示邮箱」那一条
+    let hidesDemoNotice = StoreShot.on
+    #else
+    let hidesDemoNotice = false
+    #endif
 
     private func enter(_ url: URL, session: String, email: String? = nil) async throws {
         let domains = try await MailboxClient(url: url, session: session, http: http).domains()

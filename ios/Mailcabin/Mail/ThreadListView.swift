@@ -17,7 +17,7 @@ struct ThreadListView: View {
         List(selection: $openThread) {
             ListNotices(list: list, waitingDomain: app.waitingForDomain ? app.account?.domain : nil)
             // 和邮件同时出现：先单独占一行的话，邮件插进来时大标题会被顶出屏幕
-            if app.isDemo, list.folder == .inbox, list.search.isEmpty, !selecting, list.loaded || !list.threads.isEmpty { DemoNotice() }
+            if app.isDemo, !app.hidesDemoNotice, list.folder == .inbox, list.search.isEmpty, !selecting, list.loaded || !list.threads.isEmpty { DemoNotice() }
             if list.folder == .inbox, list.search.isEmpty, app.suggestsPush, !selecting, list.loaded || !list.threads.isEmpty { PushPrompt() }
             let rows = list.rows
             ForEach(rows) { thread in

@@ -82,6 +82,13 @@ try {
     migrations,
   };
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
+  // 应用里「开源许可」页的内容：打包进 Worker 的组件，许可证要求随程序一起提供
+  const licenses = Object.keys(JSON.parse(readFileSync("package.json", "utf8")).dependencies).map((name) => {
+    const file = readdirSync(join("node_modules", name)).find((f) => /^licen[sc]e/i.test(f));
+    if (!file) throw new Error(`${name} 没有许可证文件`);
+    return `${name}\n\n${readFileSync(join("node_modules", name, file), "utf8").trim()}`;
+  });
+  writeFileSync(join(out, "licenses.txt"), licenses.join("\n\n\n") + "\n");
   const size = readFileSync(join(out, "worker.js")).length;
   console.log(`已打包 v${version}：Worker ${(size / 1024).toFixed(0)} KB，${assets.length} 个网页文件，${migrations.length} 个数据库迁移 → ${relative(root, out)}`);
 } finally {

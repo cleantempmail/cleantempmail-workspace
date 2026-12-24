@@ -17,6 +17,7 @@
 | `Packages/MailcabinCore` | 授权、部署、收发、推送登记。不含界面，可以在 Mac 上直接测试 |
 | `Mailcabin` | 应用界面 |
 | `NotificationService` | 通知扩展：显示前先向用户自己的邮箱取发件人和主题 |
+| `store` | App Store 上架材料：介绍、审核说明、隐私政策、截图脚本 |
 | `scripts/bundle-server.mjs` | 把仓库根目录的 Worker 打包进应用 |
 | `dev/fake-cloudflare.mjs` | 本地的假 Cloudflare 和假 Resend：真的执行手机上传的建表语句和程序 |
 | `../relay` | 推送中转（应用开发者部署一份，所有用户共用） |

@@ -37,6 +37,14 @@ struct RootView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        content.task { StoreShot.prepare(model) }
+        #else
+        content
+        #endif
+    }
+
+    @ViewBuilder private var content: some View {
         if model.account == nil {
             SetupView().onAppear { mail = nil }
         } else {

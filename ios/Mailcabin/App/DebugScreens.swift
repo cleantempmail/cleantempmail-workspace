@@ -2,9 +2,20 @@
 import MailcabinCore
 import SwiftUI
 
+/// 商店截图（见 ios/store/shots.sh）：MAILCABIN_STORE=1 时每次启动都用当前语言重新进入演示邮箱；
+/// MAILCABIN_THREAD=会话编号 时直接打开那个会话
+enum StoreShot {
+    static let on = ProcessInfo.processInfo.environment["MAILCABIN_STORE"] != nil
+    @MainActor static func prepare(_ app: AppModel) {
+        guard on else { return }
+        app.enterDemo()
+        app.pendingThread = ProcessInfo.processInfo.environment["MAILCABIN_THREAD"].flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
 /// 只在开发版里有：设置环境变量 MAILCABIN_SCREEN=页面名，启动后直接打开那一页，用来批量截图（见 ios/dev/screens.sh）
 struct DebugScreen: View {
-    static let name = ProcessInfo.processInfo.environment["MAILCABIN_SCREEN"]
+    static let name = ProcessInfo.processInfo.environment["MAILCABIN_SCREEN"].flatMap { $0.isEmpty ? nil : $0 }
     let name: String
     let mail: MailModel
     @Environment(AppModel.self) private var app
@@ -20,6 +31,10 @@ struct DebugScreen: View {
     @ViewBuilder private var page: some View {
         switch name {
         case "settings": SettingsView(mail: mail)
+        case "setup":
+            if let zone = try? JSONDecoder().decode(CloudflareZone.self, from: Data(#"{"id":"z","name":"example.com","status":"active"}"#.utf8)) {
+                NavigationStack { SetupPageView(setup: SetupModel(app: app, finished: zone)) }
+            }
         case "add-domain": AddDomainView(mail: mail)
         case "member": MemberEditor(member: MailMember(), mail: mail, isNew: true) {}
         case "template": TemplateEditor(template: MailTemplate()) {}
@@ -54,6 +69,7 @@ struct DebugScreen: View {
         case "removal": RemovalView()
         case "member-login": MemberLoginView()
         case "scheduled": ScheduledView(mail: mail) { _ in }
+        case "about": Form { AboutSection() }
         case "rules": RuleList(mail: mail)
         case "blocked": BlockList(mail: mail)
         case "identities": IdentityList(mail: mail)
