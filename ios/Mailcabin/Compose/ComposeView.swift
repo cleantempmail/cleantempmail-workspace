@@ -2,6 +2,7 @@ import MailcabinCore
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+import VisionKit
 
 struct ComposeView: View {
     let request: ComposeRequest
@@ -256,6 +257,8 @@ private struct ComposeBar: View {
     @State private var askingAI = false
     @State private var instruction = ""
     @State private var drafting = false
+    @State private var gate = AIGate()
+    @State private var capturing: CameraCapture.Kind?
     @State private var templates: [MailTemplate] = []
     @AppStorage("showsFormatBar") private var formatting = false
 
@@ -264,11 +267,13 @@ private struct ComposeBar: View {
             if formatting, model.editor.focused { FormatBar(editor: model.editor) }
             HStack(spacing: 22) {
                 Menu("添加附件", systemImage: "paperclip") {
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("拍照", systemImage: "camera") { capturing = .photo } }
+                    if VNDocumentCameraViewController.isSupported { Button("扫描文件", systemImage: "doc.viewfinder") { capturing = .document } }
                     Button("照片和视频", systemImage: "photo") { pickingPhotos = true }
                     Button("文件", systemImage: "folder") { pickingFiles = true }
                 }
                 Menu("模板", systemImage: "doc.on.doc") {
-                    if templates.isEmpty { Text("还没有模板，可以在网页版里建") }
+                    if templates.isEmpty { Text("还没有模板，可以在设置里新建") }
                     ForEach(templates) { template in Button(template.name) { Task { await insert(template) } } }
                 }
                 Button("定时发送", systemImage: "calendar.badge.clock", action: schedule).disabled(!model.ready)
@@ -276,8 +281,8 @@ private struct ComposeBar: View {
                     Button("文字格式", systemImage: "textformat") { withAnimation(.snappy) { formatting.toggle() } }
                         .foregroundStyle(formatting ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 }
-                if model.replyingTo != nil {
-                    if drafting { ProgressView() } else { Button("AI 起草回复", systemImage: "sparkles") { askingAI = true } }
+                if model.replyingTo != nil, mail.hasAI {
+                    if drafting { ProgressView() } else { Button("AI 起草回复", systemImage: "sparkles") { gate.run { askingAI = true } } }
                 }
                 Spacer()
                 if let savedAt = model.savedAt { Text("草稿已存 \(savedAt, format: .dateTime.hour().minute())").font(.caption).foregroundStyle(.secondary) }
@@ -305,6 +310,10 @@ private struct ComposeBar: View {
             guard case .success(let urls) = result else { return }
             for url in urls { add(url) }
         }
+        .fullScreenCover(item: $capturing) { kind in
+            CameraCapture(kind: kind) { data, preview, name, type in model.attach(data, preview: preview, name: name, type: type) }.ignoresSafeArea()
+        }
+        .aiConsent(gate)
         .alert("AI 起草回复", isPresented: $askingAI) {
             TextField("想表达什么？可以不填", text: $instruction)
             Button("取消", role: .cancel) {}
@@ -333,7 +342,7 @@ private struct ComposeBar: View {
             model.error = String(localized: "有照片没能读取。如果它在 iCloud 里，请等下载完再试。")
             return
         }
-        let stamp = Date().formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)", timeZone: .current, calendar: .current))
+        let stamp = CameraCapture.stamp
         let preview = type.conforms(to: .image) ? await UIImage(data: data)?.byPreparingThumbnail(ofSize: CGSize(width: 120, height: 120)) : nil
         model.attach(data, preview: preview, name: "\(type.conforms(to: .movie) ? "VID" : "IMG")-\(stamp)-\(number).\(type.preferredFilenameExtension ?? "jpg")", type: type.preferredMIMEType ?? "application/octet-stream")
     }

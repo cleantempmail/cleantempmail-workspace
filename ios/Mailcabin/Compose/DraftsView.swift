@@ -137,7 +137,7 @@ private struct OutgoingRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
-                Text(mail.to.isEmpty ? String(localized: "（没有收件人）") : mail.to.joined(separator: "、")).font(.headline).lineLimit(1)
+                Text(mail.to.isEmpty ? String(localized: "（没有收件人）") : mail.to.joined(separator: .nameSeparator)).font(.headline).lineLimit(1)
                 Spacer()
                 detail.font(.footnote).foregroundStyle(.secondary)
             }

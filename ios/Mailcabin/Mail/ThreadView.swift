@@ -33,7 +33,7 @@ struct ThreadView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let row { Button(row.starred ? "取消星标" : "加星标", systemImage: row.starred ? "star.fill" : "star") { mail.perform(row.starred ? .unstar : .star, on: [threadID]) } }
                 Menu("更多", systemImage: "ellipsis") {
-                    if let model { AssistMenu(model: model) }
+                    if let model, mail.hasAI { AssistMenu(model: model) }
                     if let row { ThreadMenu(threads: [row], folder: folder, act: act, choose: { choosing = $0 }) }
                 }
             }
@@ -110,6 +110,7 @@ private struct ThreadContent: View {
         .sheet(item: $peeking) { message in
             MessagePeek(model: model, message: message, mail: mail)
         }
+        .aiConsent(model.gate)
         .padding(.horizontal, 16)
         .padding(.bottom, 24)
         .frame(maxWidth: 820)
@@ -209,11 +210,13 @@ private struct AssistMenu: View {
 
     var body: some View {
         Section {
-            Button("AI 总结", systemImage: "sparkles") { Task { await model.summarize() } }
+            Button("AI 总结", systemImage: "sparkles") { model.gate.run { await model.summarize() } }
             if let last = model.last(where: { !$0.isSent }) {
                 Button("翻译最新一封", systemImage: "character.bubble") {
-                    model.expanded.insert(last.id)
-                    Task { await model.translate(last.id) }
+                    model.gate.run {
+                        model.expanded.insert(last.id)
+                        await model.translate(last.id)
+                    }
                 }
             }
         }

@@ -58,7 +58,7 @@ extension MailboxClient {
     /// 通过验证的发件人的品牌图标，没有时服务端返回 404
     public func avatar(domain: String) async throws -> Data { try await bytes("api/avatar/\(domain)").data }
 
-    private func bytes(_ path: String, query: [String: String] = [:]) async throws -> (data: Data, type: String) {
+    func bytes(_ path: String, query: [String: String] = [:]) async throws -> (data: Data, type: String) {
         var target = url.appending(path: path)
         if !query.isEmpty { target.append(queryItems: query.map { URLQueryItem(name: $0.key, value: $0.value) }) }
         return try await fetch(URLRequest("GET", target))

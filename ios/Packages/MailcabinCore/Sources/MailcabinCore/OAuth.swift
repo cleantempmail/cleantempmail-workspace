@@ -10,19 +10,20 @@ public struct OAuthProvider: Sendable, Equatable {
     public var clientID: String
     public var redirectURI: String
     public var scopes: [String]
+    /// ASWebAuthenticationSession 用来识别回调的网址协议。
+    /// Cloudflare 只接受 https 的回调地址：先到推送中转，再由它跳到应用自己的协议，所以和 redirectURI 不一定相同
+    public var callbackScheme: String
 
-    public init(name: String, authorize: URL, token: URL, revoke: URL, clientID: String, redirectURI: String, scopes: [String]) {
+    public init(name: String, authorize: URL, token: URL, revoke: URL, clientID: String, redirectURI: String, callbackScheme: String? = nil, scopes: [String]) {
         self.name = name
         self.authorize = authorize
         self.token = token
         self.revoke = revoke
         self.clientID = clientID
         self.redirectURI = redirectURI
+        self.callbackScheme = callbackScheme ?? String(redirectURI.prefix { $0 != ":" })
         self.scopes = scopes
     }
-
-    /// ASWebAuthenticationSession 用来识别回调的网址协议
-    public var callbackScheme: String { String(redirectURI.prefix { $0 != ":" }) }
 }
 
 public struct OAuthTokens: Codable, Sendable, Equatable {
@@ -48,11 +49,11 @@ public enum OAuthError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .cancelled: "你取消了授权。"
-        case .denied(let why): "授权没有完成：\(why)"
-        case .invalidCallback: "授权返回的内容不完整，请再试一次。"
-        case .expired: "授权已过期，请重新授权。"
-        case .server(let why): "授权失败：\(why)"
+        case .cancelled: String(localized: "你取消了授权。", bundle: .app)
+        case .denied(let why): String(localized: "授权没有完成：\(why)", bundle: .app)
+        case .invalidCallback: String(localized: "授权返回的内容不完整，请再试一次。", bundle: .app)
+        case .expired: String(localized: "授权已过期，请重新授权。", bundle: .app)
+        case .server(let why): String(localized: "授权失败：\(why)", bundle: .app)
         }
     }
 }

@@ -5,6 +5,7 @@ struct SidebarView: View {
     let mail: MailModel
     @Binding var folder: MailFolder?
     let openSettings: () -> Void
+    @State private var editing: MailboxAddress?
 
     var body: some View {
         List(selection: $folder) {
@@ -22,7 +23,7 @@ struct SidebarView: View {
             }
             if !mail.labels.isEmpty { LabelSection(labels: mail.labels, counts: mail.stats.labels) }
             ForEach(domains, id: \.name) { domain in
-                DomainSection(name: domain.name, boxes: domain.boxes)
+                DomainSection(name: domain.name, boxes: domain.boxes, info: mail.info) { editing = mail.info($0) }
             }
         }
         .listStyle(.sidebar)
@@ -31,6 +32,9 @@ struct SidebarView: View {
         .refreshable {
             await mail.refreshStats()
             await mail.refreshDirectory()
+        }
+        .sheet(item: $editing) { address in
+            NavigationStack { AddressEditor(mail: mail, original: address, standalone: true).toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { editing = nil } } } }
         }
     }
 
@@ -72,6 +76,8 @@ private struct LabelSection: View {
 private struct DomainSection: View {
     let name: String
     let boxes: [MailStats.Box]
+    let info: (String) -> MailboxAddress
+    let edit: (String) -> Void
     @State private var expanded = false
     @State private var showingAll = false
     private let limit = 8
@@ -79,16 +85,31 @@ private struct DomainSection: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             ForEach(showingAll ? boxes : Array(boxes.prefix(limit))) { box in
-                Text(box.mailbox.split(separator: "@").first.map(String.init) ?? box.mailbox)
-                    .lineLimit(1)
+                BoxRow(name: box.mailbox.split(separator: "@").first.map(String.init) ?? box.mailbox, info: info(box.mailbox))
                     .badge(box.unread)
                     .tag(MailFolder.address(box.mailbox))
+                    .contextMenu { Button("备注、颜色和通知…", systemImage: "slider.horizontal.3") { edit(box.mailbox) } }
             }
             if boxes.count > limit, !showingAll {
                 Button("显示全部 \(boxes.count) 个地址") { showingAll = true }.font(.subheadline)
             }
         } label: {
             Label { Text(name) } icon: { Image(systemName: "globe").foregroundStyle(.tint) }.badge(boxes.reduce(0) { $0 + $1.unread }).tag(MailFolder.domain(name))
+        }
+    }
+}
+
+/// 一个地址：颜色、名字，后面跟备注
+private struct BoxRow: View {
+    let name: String
+    let info: MailboxAddress
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if let color = info.color { Circle().fill(Color(hex: color)).frame(width: 9, height: 9) }
+            Text(name).lineLimit(1).strikethrough(info.blocked).layoutPriority(1)
+            if let note = info.note, !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+            if info.muted { Image(systemName: "bell.slash").font(.caption2).foregroundStyle(.tertiary).accessibilityLabel("不发通知") }
         }
     }
 }
@@ -116,10 +137,10 @@ extension MailFolder {
         switch self {
         case .inbox: String(localized: "收件箱")
         case .starred: String(localized: "星标")
-        case .snoozed: String(localized: "稍后提醒")
+        case .snoozed: String(localized: "folder.snoozed", defaultValue: "稍后提醒")
         case .sent: String(localized: "已发送")
         case .drafts: String(localized: "草稿")
-        case .scheduled: String(localized: "定时发送")
+        case .scheduled: String(localized: "folder.scheduled", defaultValue: "定时发送")
         case .archive: String(localized: "归档")
         case .all: String(localized: "全部邮件")
         case .spam: String(localized: "垃圾邮件")

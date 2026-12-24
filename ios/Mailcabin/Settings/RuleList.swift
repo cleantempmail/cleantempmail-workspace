@@ -157,7 +157,7 @@ enum RuleText {
         var actions = rule.labels.compactMap { id in labels.first { $0.id == id }.map { String(localized: "打标签「\($0.name)」") } }
         actions += MailRule.Flag.allCases.filter(rule.flags.contains).map(\.short)
         if !rule.forward.isEmpty { actions.append(String(localized: "转发到 \(rule.forward)")) }
-        let result = actions.isEmpty ? String(localized: "不处理") : actions.joined(separator: "、")
+        let result = actions.isEmpty ? String(localized: "不处理") : actions.joined(separator: .nameSeparator)
         return brief ? result : "\(conditions) → \(result)"
     }
 }

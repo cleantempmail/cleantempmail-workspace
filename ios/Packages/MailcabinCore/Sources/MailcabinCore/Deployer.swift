@@ -26,9 +26,9 @@ public enum DeployError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notReachable: "邮箱已经建好，但暂时还连不上。通常过一两分钟就好，请点「重试」。"
-        case .assets(let why): "上传文件时出错：\(why)"
-        case .storageUnknown: "没能确认原来的邮件存在哪里。为了不影响旧邮件，已停止，请稍后重试。"
+        case .notReachable: String(localized: "邮箱已经建好，但暂时还连不上。通常过一两分钟就好，请点「重试」。", bundle: .app)
+        case .assets(let why): String(localized: "上传文件时出错：\(why)", bundle: .app)
+        case .storageUnknown: String(localized: "没能确认原来的邮件存在哪里。为了不影响旧邮件，已停止，请稍后重试。", bundle: .app)
         }
     }
 }
@@ -258,7 +258,7 @@ public struct Deployer: Sendable {
             "POST", "accounts/\(account)/workers/scripts/\(worker)/assets-upload-session",
             json: Body(manifest: Dictionary(uniqueKeysWithValues: files.map { ($0.path, Entry(hash: $0.hash, size: $0.size)) })), as: Session.self
         )
-        guard let upload = session.jwt else { throw DeployError.assets("没有拿到上传许可") }
+        guard let upload = session.jwt else { throw DeployError.assets(String(localized: "没有拿到上传许可", bundle: .app)) }
         let buckets = session.buckets ?? []
         if buckets.isEmpty { return upload } // 文件都已经在 Cloudflare 上，这个就是完成凭据
         let types = Dictionary(files.map { ($0.hash, $0.type) }) { first, _ in first }
@@ -274,7 +274,7 @@ public struct Deployer: Sendable {
             )
             if let jwt = reply.result.jwt { completion = jwt }
         }
-        guard let completion else { throw DeployError.assets("Cloudflare 没有确认上传完成") }
+        guard let completion else { throw DeployError.assets(String(localized: "Cloudflare 没有确认上传完成", bundle: .app)) }
         return completion
     }
 

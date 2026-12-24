@@ -15,6 +15,7 @@ struct MailcabinApp: App {
                 .environment(toasts)
                 .preferredColorScheme(appearance.scheme)
                 .onAppear { TemporaryFiles.clear() }
+                .onOpenURL { url in if let pairing = PairingCode(url.absoluteString) { delegate.model.pairing = pairing } }
         }
     }
 }
@@ -24,12 +25,20 @@ struct RootView: View {
     @Environment(ToastCenter.self) private var toasts
     @State private var mail: MailModel?
 
+    @ViewBuilder private var main: some View {
+        if let mail { MailView(mail: mail).pairingPrompt() } else { ProgressView().onAppear { mail = MailModel(app: model, toasts: toasts) } }
+    }
+
     var body: some View {
         if model.account == nil {
             SetupView().onAppear { mail = nil }
         } else {
             LockGate {
-                if let mail { MailView(mail: mail) } else { ProgressView().onAppear { mail = MailModel(app: model, toasts: toasts) } }
+                #if DEBUG
+                if let name = DebugScreen.name, let mail { DebugScreen(name: name, mail: mail) } else { main }
+                #else
+                main
+                #endif
             }
             .alert("登录已失效", isPresented: Binding(get: { model.loginExpired }, set: { _ in })) {
                 Button("重新登录") { Task { await model.disconnect() } }

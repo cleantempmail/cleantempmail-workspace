@@ -31,7 +31,7 @@ public struct DomainInspector: Sendable {
         out.otherMail = mx.map(\.content).filter { !Self.isCloudflareMX($0) }
         let rule: Rule? = try? await api.get("zones/\(zone.id)/email/routing/rules/catch_all")
         if let rule, rule.enabled == true, let action = rule.actions?.first(where: { $0.type != "drop" }), action.value?.contains(where: { $0 == worker }) != true {
-            out.currentCatchAll = action.value?.joined(separator: "、") ?? action.type
+            out.currentCatchAll = action.value?.joined(separator: .nameSeparator) ?? action.type
         }
         return out
     }

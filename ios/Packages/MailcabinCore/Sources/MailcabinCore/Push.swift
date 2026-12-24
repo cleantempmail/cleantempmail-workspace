@@ -19,7 +19,7 @@ public struct PushRelay: Sendable {
         let (data, response) = try await http.send(
             URLRequest("POST", base.appending(path: "register"), headers: ["Content-Type": "application/json"], body: JSONEncoder().encode(body))
         )
-        guard response.statusCode < 300 else { throw MailboxError(status: response.statusCode, message: "暂时没能打开通知，请稍后再试。", code: nil) }
+        guard response.statusCode < 300 else { throw MailboxError(status: response.statusCode, message: String(localized: "暂时没能打开通知，请稍后再试。", bundle: .app), code: nil) }
         return try JSONDecoder().decode(Reply.self, from: data).endpoint
     }
 }
@@ -42,10 +42,10 @@ public struct NewMailNotice: Sendable, Equatable {
 
     public init(_ mail: NewMail, others: Int, text: String?) {
         title = mail.from_name?.nonEmpty ?? mail.from_addr
-        let subject = mail.subject?.nonEmpty ?? "（没有主题）"
+        let subject = mail.subject?.nonEmpty ?? String(localized: "（没有主题）", bundle: .app)
         let preview = Self.preview(text ?? "", subject: subject)
         (subtitle, body) = preview.isEmpty ? ("", subject) : (subject, preview)
-        if others > 0 { body += "\n还有 \(others) 封新邮件" }
+        if others > 0 { body += "\n" + String(localized: "还有 \(others) 封新邮件", bundle: .app) }
         (thread, message) = (mail.thread_id, mail.id)
     }
 

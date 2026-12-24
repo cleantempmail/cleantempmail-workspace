@@ -10,11 +10,12 @@ configFiles: { Debug: Config/Debug.xcconfig, Release: Config/Release.xcconfig }
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.4.0"
+    MARKETING_VERSION: "0.5.2"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_EMIT_LOC_STRINGS: YES
 packages:
   MailcabinCore: { path: Packages/MailcabinCore }
 targets:
@@ -53,6 +54,10 @@ targets:
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
         NSFaceIDUsageDescription: 打开应用时用面容 ID 确认是你本人
+        NSCameraUsageDescription: 扫描登录二维码，拍照片或扫描文件作为附件
+        CFBundleLocalizations: [zh-Hans, en]
+        CFBundleURLTypes:
+          - { CFBundleURLName: $(APP_BUNDLE_ID), CFBundleURLSchemes: [mailcabin] }
         # 只放行本机地址（http://127.0.0.1），用于连接本地的假 Cloudflare；其他地址仍然必须 https
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         CloudflareClientID: $(CLOUDFLARE_CLIENT_ID)
@@ -79,6 +84,7 @@ targets:
         CFBundleDisplayName: Mailcabin
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [zh-Hans, en]
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
         KeychainGroup: $(AppIdentifierPrefix)$(APP_BUNDLE_ID).shared
         AppGroup: group.$(APP_BUNDLE_ID)

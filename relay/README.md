@@ -22,4 +22,6 @@ npm run relay:key        # 把密钥交给中转，并向苹果试推一次
 - KV 里只存一个值：发给苹果的签名。各地的实例要共用它，否则换得太频繁会被苹果限制。
 - 部署后把地址填进 `ios/Config/Local.xcconfig` 的 `PUSH_RELAY_URL`。
 
+中转还提供授权回调地址 `/oauth/cloudflare`：Cloudflare 的授权应用只接受 https 回调，授权完成后先到这里，再跳回手机应用。授权码要配合手机里的校验码才能使用，中转不保存也不记录。
+
 测试：在仓库根目录运行 `npm run relay:test`（用假的苹果服务器）。

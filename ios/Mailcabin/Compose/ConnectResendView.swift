@@ -37,7 +37,7 @@ struct ConnectResendView: View {
                 dismiss()
                 onReady()
             case .stillVerifying:
-                error = "已经配好，Resend 还在验证你的域名。过几分钟再点发送就可以了。"
+                error = String(localized: "已经配好，Resend 还在验证你的域名。过几分钟再点发送就可以了。")
             }
         } catch OAuthError.cancelled {
         } catch {

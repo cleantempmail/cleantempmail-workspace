@@ -20,10 +20,16 @@ public struct URLSessionTransport: HTTPTransport {
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        // 提交之后的跳转不跟：登录链接的会话就在跳转那一步的返回里
+        let (data, response) = try await session.data(for: request, delegate: request.httpMethod == "POST" ? StayPut.shared : nil)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, http)
     }
+}
+
+private final class StayPut: NSObject, URLSessionTaskDelegate, Sendable {
+    static let shared = StayPut()
+    func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest _: URLRequest) async -> URLRequest? { nil }
 }
 
 extension URLRequest {

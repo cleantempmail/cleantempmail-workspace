@@ -292,6 +292,7 @@ struct LabelEditor: View {
     @State private var name = ""
     @State private var color = LabelEditor.colors[0]
     static let colors = ["#2f7bff", "#7c5cff", "#e5484d", "#f5a623", "#12a150", "#0ea5b7", "#d6409f", "#6b7280"]
+    static let names: [LocalizedStringKey] = ["蓝色", "紫色", "红色", "橙色", "绿色", "青色", "粉色", "灰色"]
 
     var body: some View {
         NavigationStack {
@@ -304,6 +305,8 @@ struct LabelEditor: View {
                                 .overlay { if color == value { Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(.white) } }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Self.names[Self.colors.firstIndex(of: value) ?? 0])
+                        .accessibilityAddTraits(color == value ? .isSelected : [])
                         .frame(maxWidth: .infinity)
                     }
                 }
