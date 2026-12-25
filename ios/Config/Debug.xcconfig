@@ -1,3 +1,0 @@
-#include "Base.xcconfig"
-#include? "Local.xcconfig"
-APS_ENVIRONMENT = development

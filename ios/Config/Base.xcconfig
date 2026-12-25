@@ -1,8 +1,0 @@
-// 公开的默认值。自己的设置写在 Config/Local.xcconfig（不提交到 git），会覆盖这里
-APP_BUNDLE_ID = com.cleantempmail.mailcabin
-
-// Cloudflare 授权应用（OAuth client）的 ID，创建方法见 ios/README.md
-CLOUDFLARE_CLIENT_ID =
-
-// 推送中转的地址，例如 https:/$()/mailcabin-push.example.workers.dev（// 在这里是注释，所以要写成 /$()/）
-PUSH_RELAY_URL =

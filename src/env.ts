@@ -8,7 +8,7 @@ export interface Env {
   ASSETS: Fetcher;
   AI?: Ai;
   WORKER_NAME: string;
-  // 由手机应用部署时是 "mailcabin-app"（见 ios/），只有这种实例才能在手机上整个移除
+  // 由手机应用部署时是 "mailcabin-app"，只有这种实例才能在手机上整个移除
   DEPLOYED_BY?: string;
   // 可选：用于加密 token / API Key 的密钥（Worker Secret），与 D1 数据分开存放
   APP_SECRET?: string;
