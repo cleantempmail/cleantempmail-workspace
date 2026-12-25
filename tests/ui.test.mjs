@@ -1,7 +1,7 @@
 // 浏览器测试（Playwright）：列表、阅读、写信、设置里的关键交互，以及英文界面不翻译用户内容
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { Client, BASE, deliver, mail, sleep, sql } from "./helpers.mjs";
+import { BASE, Client, deliver, mail, MOCK, sleep, sql } from "./helpers.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const HR = "hr@example.com";
@@ -34,6 +34,8 @@ before(async () => {
   await setup.api("/settings", { method: "PUT", body: { resendApiKey: "re_test_key" } });
   // 足够多的邮件，用来测试列表滚动
   for (let i = 0; i < 45; i++) await deliver(mail({ to: HR, subject: `批量邮件 ${String(i).padStart(2, "0")}`, from: `user${i}@bulk.test` }), HR, `user${i}@bulk.test`);
+  // 列表第一页 40 封，同一秒到的顺序不固定：隔开一秒，保证下面这几封排在最前面
+  await sleep(1100);
   await deliver(mail({ to: HR, subject: "长会话", html: "<p>第一封 <b>HTML</b> 邮件</p>" }), HR);
   // 很长、带远程图片的 HTML 邮件：用来测试图片还没加载完时正文已经完整显示
   const paras = Array.from({ length: 40 }, (_, i) => `<p>第 ${i + 1} 段营销内容</p>`).join("");
@@ -89,6 +91,35 @@ describe("列表与阅读", () => {
     await page.waitForTimeout(1500);
     const h = await page.evaluate(() => document.querySelector(".reader-pane iframe").getBoundingClientRect().height);
     assert.ok(h > 600, `正文高度 ${h}px（不应停在初始的 120px）`);
+    await page.context().close();
+  });
+
+  test("收信时没取到的图片：提示并可以手动加载；垃圾邮件不自动显示图片", async () => {
+    const IMG = MOCK.replace("127.0.0.1", "localhost") + "/img";
+    await deliver(mail({ to: HR, subject: "图片没取到", html: `<p>正文</p><img src="${IMG}/ui-down.png?fail=1">` }), HR);
+    await deliver(mail({ to: HR, subject: "垃圾里的图片", html: `<p>正文</p><img src="${IMG}/ui-spam.png">`, headers: { "Authentication-Results": "mx.cloudflare.net; dmarc=fail header.from=sender.test" } }), HR);
+    for (let i = 0; i < 20 && sql("SELECT state FROM message_images WHERE message_id = (SELECT id FROM messages WHERE subject = '图片没取到')")[0]?.state !== 1; i++) await sleep(300);
+    const hits = () => fetch(`${MOCK}/__img`).then((r) => r.json()).then((xs) => xs.filter((x) => x.startsWith("/img/ui-")));
+    for (const lang of ["zh", "en"]) {
+      const page = await open({ lang });
+      await page.locator(".row", { hasText: "图片没取到" }).click();
+      const banner = page.locator(".reader-pane .remote-banner");
+      await banner.getByText(lang === "zh" ? "有 1 张图片收信时没能取到。" : "1 image(s) couldn't be fetched when the mail arrived.").waitFor();
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/missing-${lang}.png` });
+      await page.context().close();
+    }
+    assert.equal((await hits()).length, 1, "打开两次都没有再联系发件人");
+    const page = await open();
+    await page.locator(".row", { hasText: "图片没取到" }).click();
+    await page.locator("[data-load-img]").click();
+    for (let i = 0; i < 20 && (await hits()).length < 2; i++) await sleep(200);
+    assert.equal((await hits()).length, 2, "点了才去取");
+    await page.goto(BASE + "/#/spam");
+    await page.locator(".row", { hasText: "垃圾里的图片" }).click();
+    await page.locator("[data-show-img]").waitFor();
+    assert.equal(await page.locator("[data-trust]").count(), 0);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/spam.png` });
+    assert.ok(!(await hits()).some((x) => x.includes("ui-spam")), "垃圾邮件的图片没有自动加载");
     await page.context().close();
   });
 

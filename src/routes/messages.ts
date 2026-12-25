@@ -5,6 +5,7 @@ import { cidPattern, isInlineShown, purgeMessages, type StoredBody } from "../ma
 import { isEmail } from "../util";
 import { sendVia, type Provider } from "../providers";
 import { messageInScope, messageScopeSql, threadScopeSql } from "../scope";
+import { imagePlan } from "../images";
 import { protectHtml } from "../privacy";
 import { parseSearch } from "../search";
 import { backfillPending, backfillStep, refreshThreads, touch } from "../threads";
@@ -480,12 +481,13 @@ const BASE_STYLE = `
 `;
 
 // 在沙箱 iframe 中显示的 HTML 正文：服务端设置严格 CSP，任何情况下都不直接请求发件人的服务器（防追踪）
-// images=1 时远程图片改写为经本服务的隐私代理加载；否则保留原地址，由 CSP 阻止
+// images=1 时远程图片改写为经本服务加载：优先用收信时存好的，没有存过的经隐私代理去取；
+// images=2（用户点了「现在加载」）时收信时没取到的也现在去取；否则保留原地址，由 CSP 阻止
 messages.get("/messages/:id/html", async (c) => {
   const id = c.req.param("id");
   if (!(await guard(c, id))) return c.json({ error: "邮件不存在" }, 404);
-  const body = await loadBody(c.env, id);
-  const images = c.req.query("images") === "1";
+  const mode = c.req.query("images");
+  const [body, plan] = await Promise.all([loadBody(c.env, id), imagePlan(c.env, id, mode === "2")]);
   let html = body.html ?? `<pre>${(body.text ?? "").replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[ch]!)}</pre>`;
   body.attachments.forEach((a, n) => {
     if (a.contentId) html = html.replace(cidPattern(a.contentId), `/api/messages/${id}/attachments/${n}?inline=1`);
@@ -504,16 +506,16 @@ messages.get("/messages/:id/html", async (c) => {
   const marker = `cfm-${randomId(8)}`;
   const doc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <base target="_blank"><style>${BASE_STYLE}</style></head><body ${marker}>${html}</body></html>`;
-  const { html: safe, report } = await protectHtml(c.env, doc, images);
+  const { html: safe, report } = await protectHtml(doc, mode === "1" || mode === "2" ? plan.mapImage : null);
   // 拦截统计写在 body 上，阅读页据此显示"已拦截 N 个追踪器"
-  const out = safe.replace(marker, `data-cfm-trackers="${report.trackers}" data-cfm-links="${report.links}" data-cfm-remote="${report.remote}"`);
+  const out = safe.replace(marker, `data-cfm-trackers="${report.trackers}" data-cfm-links="${report.links}" data-cfm-remote="${report.remote}" data-cfm-stored="${plan.stored ? 1 : 0}" data-cfm-missing="${plan.missing()}"`);
   return c.html(out, 200, {
     "Content-Security-Policy": csp,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "X-DNS-Prefetch-Control": "off",
-    // 同一封邮件的正文不会变：浏览器缓存一小时，悬停预取和再次打开都不用重新请求
-    "Cache-Control": "private, max-age=3600",
+    // 同一封邮件的正文不会变：浏览器缓存一小时，悬停预取和再次打开都不用重新请求。图片还在取的只缓存一分钟
+    "Cache-Control": `private, max-age=${plan.settled ? 3600 : 60}`,
   });
 });
 

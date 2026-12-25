@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { before, describe, test } from "node:test";
-import { BASE, Client, cron, deliver, mail, MOCK, sleep, sql } from "./helpers.mjs";
+import { BASE, blobCount, Client, cron, deliver, mail, MOCK, sleep, sql } from "./helpers.mjs";
 
 const c = new Client();
 const HR = "hr@example.com";
@@ -642,6 +642,144 @@ describe("手机应用", () => {
     assert.equal(sql("SELECT value FROM settings WHERE key = 'resend_api_key'")[0].value, before);
     assert.equal(sql("SELECT COUNT(*) AS n FROM settings WHERE key IN ('resend_key_access', 'resend_key_id')")[0].n, 0);
     sql("UPDATE domains SET send_provider = 'resend', send_status = 'active' WHERE name = 'example.com'");
+  });
+});
+
+describe("收信时取好图片", () => {
+  // 图片服务器和本地 Worker 用不同的主机名：代理拒绝取自己主机上的图片
+  const IMG = MOCK.replace("127.0.0.1", "localhost") + "/img";
+  const hits = (name) => fetch(`${MOCK}/__img`).then((r) => r.json()).then((xs) => xs.filter((x) => x.startsWith(`/img/${name}`)));
+  const plan = (id) => sql(`SELECT state, next_at, items, bytes FROM message_images WHERE message_id = '${id}'`)[0];
+  const until = async (fn, what) => {
+    for (let i = 0; i < 40; i++) {
+      const v = await fn();
+      if (v) return v;
+      await sleep(250);
+    }
+    assert.fail(`等不到：${what}`);
+  };
+  const receive = async (subject, html, opts = {}) => {
+    await deliver(mail({ to: HR, subject, html, ...opts }), HR, opts.from);
+    const t = await findThread(subject, opts.view ? `view=${opts.view}` : undefined);
+    return { tid: t.thread_id, id: t.id ?? sql(`SELECT id FROM messages WHERE thread_id = '${t.thread_id}'`)[0].id };
+  };
+  const page = (id, images = 1) => c.req(`/api/messages/${id}/html?images=${images}`).then((r) => r.data);
+  const attr = (html, name) => html.match(new RegExp(`data-cfm-${name}="(\\d+)"`))[1];
+  // 正文里所有经本服务加载的图片（和浏览器一样先还原 &amp;）
+  const links = (html) => [...html.matchAll(/\/api\/img\?[^"')\s]+/g)].map((m) => m[0].replaceAll("&amp;", "&"));
+  const load = (path) => fetch(BASE + path).then(async (r) => ({ status: r.status, type: r.headers.get("content-type"), text: Buffer.from(await r.arrayBuffer()).toString("latin1") }));
+
+  test("收信时取一次，打开邮件时不再联系发件人；彻底删除时图片一起删", async () => {
+    const { id, tid } = await receive(
+      "预取图片",
+      `<style>.h{background:url(${IMG}/a-css.png)}</style><img src="${IMG}/a-logo.png?user=1&amp;size=2" width="200"><img src="${IMG}/a-logo.png?user=1&amp;size=2">
+       <td background="${IMG}/a-td.png"></td><div style="background-image:url(&quot;${IMG}/a-style.png?x=1&amp;y=2&quot;)"></div><img src="${IMG}/a-pixel.png" width="1" height="1">`,
+    );
+    await until(() => plan(id)?.state === 2, "图片取完");
+    const want = ["/img/a-css.png", "/img/a-logo.png?user=1&size=2", "/img/a-style.png?x=1&y=2", "/img/a-td.png"];
+    assert.deepEqual((await hits("a-")).sort(), want, "每张只取一次，参数正确，追踪像素不取");
+
+    const html = await page(id);
+    assert.equal(attr(html, "stored"), "1");
+    assert.equal(attr(html, "missing"), "0");
+    assert.equal(attr(html, "trackers"), "1");
+    const all = links(html);
+    assert.equal(all.length, 5);
+    for (const l of all) {
+      const r = await load(l);
+      assert.equal(r.status, 200);
+      assert.equal(r.type, "image/png");
+      assert.ok(want.some((w) => r.text.endsWith(w)), "内容是那张图");
+    }
+    assert.equal((await hits("a-")).length, 4, "打开邮件没有请求发件人的服务器");
+    assert.ok(plan(id).bytes > 0);
+
+    // 改了签名、换成别的邮件都不行
+    assert.equal((await load(all[0].replace(/&m=\w+/, "&m=other"))).status, 403);
+    assert.equal((await load(all[0].replace(/&m=\w+/, ""))).status, 403);
+
+    await c.api("/threads/action", { body: { threadIds: [tid], action: "trash" } });
+    await c.api("/threads/action", { body: { threadIds: [tid], action: "delete" } });
+    assert.equal(plan(id), undefined);
+    if (process.env.TEST_STORAGE === "lite") assert.equal(blobCount(id), 0, "存好的图片也删了");
+  });
+
+  test("没取到的图片：打开时不会偷偷去取，点了才加载；之后定时任务重试", async () => {
+    const { id } = await receive("取图失败", `<img src="${IMG}/b-down.png?fail=1"><img src="${IMG}/b-gone.png?gone=1"><img src="${IMG}/b-ok.png">`);
+    await until(() => plan(id)?.state === 1, "第一遍取完");
+    let html = await page(id);
+    assert.equal(attr(html, "missing"), "1", "地址已失效的不算");
+    const status = async () => (await Promise.all(links(html).map(load))).map((r) => r.status);
+    assert.deepEqual(await status(), [404, 404, 200]);
+    assert.equal((await hits("b-down")).length, 1, "打开邮件没有再请求");
+
+    await fetch(`${MOCK}/__img?up=1`);
+    html = await page(id, 2);
+    assert.deepEqual(await status(), [200, 404, 200], "点「现在加载」后能看到");
+    assert.equal((await hits("b-down")).length, 2);
+
+    sql(`UPDATE message_images SET next_at = 1 WHERE message_id = '${id}'`);
+    await cron(); // 每 15 分钟一次的投递检查优先，可能占掉一次
+    await cron();
+    await until(() => plan(id).state === 2, "重试成功");
+    html = await page(id);
+    assert.equal(attr(html, "missing"), "0");
+    assert.deepEqual(await status(), [200, 404, 200]);
+    await fetch(`${MOCK}/__img?up=0`);
+  });
+
+  test("垃圾邮件、设为「先询问」时不取；信任的发件人照常取；导入的不取", async () => {
+    const spam = await receive("垃圾图片", `<img src="${IMG}/c-spam.png">`, { view: "spam", headers: { "Authentication-Results": "mx.cloudflare.net; dmarc=fail header.from=sender.test" } });
+    assert.equal(plan(spam.id), undefined);
+    await c.api("/settings", { method: "PUT", body: { remoteImages: "ask" } });
+    try {
+      const ask = await receive("先询问图片", `<img src="${IMG}/c-ask.png">`);
+      assert.equal(plan(ask.id), undefined);
+      const html = await page(ask.id, 0);
+      assert.equal(attr(html, "remote"), "1");
+      assert.equal(links(html).length, 0);
+      await c.api("/settings", { method: "PUT", body: { trustSender: "friend@sender.test" } });
+      const friend = await receive("信任图片", `<img src="${IMG}/c-friend.png">`, { from: "friend@sender.test" });
+      await until(() => plan(friend.id)?.state === 2, "信任的发件人取图");
+      await sleep(500);
+      assert.deepEqual(await hits("c-"), ["/img/c-friend.png"]);
+      // 没有提前取的：点「显示图片」后经代理现取
+      assert.equal((await load(links(await page(ask.id, 1))[0])).status, 200);
+      assert.equal((await hits("c-ask")).length, 1);
+    } finally {
+      await c.api("/settings", { method: "PUT", body: { remoteImages: "always" } });
+      await c.api("/settings", { method: "PUT", body: { untrustSender: "friend@sender.test" } });
+    }
+  });
+
+  test("取图期间邮件被彻底删除：不留下孤儿图片", async () => {
+    const { id, tid } = await receive("边取边删", `<img src="${IMG}/d-slow.png?slow=2500">`);
+    await until(async () => (await hits("d-")).length === 1, "开始取图");
+    await c.api("/threads/action", { body: { threadIds: [tid], action: "trash" } });
+    await c.api("/threads/action", { body: { threadIds: [tid], action: "delete" } });
+    await sleep(3000);
+    assert.equal(plan(id), undefined);
+    if (process.env.TEST_STORAGE === "lite") assert.equal(blobCount(id), 0);
+  });
+
+  test("存满后从最早的邮件开始清理，之后仍能经代理显示", async () => {
+    const { id } = await receive("清理旧图片", `<img src="${IMG}/e-old.png">`);
+    await until(() => plan(id)?.state === 2, "图片取完");
+    sql(`UPDATE message_images SET bytes = 3000000000, created_at = 1 WHERE message_id = '${id}'`);
+    sql("DELETE FROM settings WHERE key = 'delivery_checked_at'");
+    await cron(process.env.TEST_STORAGE === "lite" ? undefined : "17 3 * * *");
+    await until(() => plan(id) === undefined, "旧图片被清理");
+    const html = await page(id);
+    assert.equal(attr(html, "stored"), "0");
+    assert.equal((await load(links(html)[0])).status, 200);
+  });
+
+  test("链接里排在后面的跟踪参数也会去掉，其他参数保持原样", async () => {
+    const { id } = await receive("链接清理", `<a href="https://shop.test/p?id=7&amp;utm_source=mail&amp;copy=2&amp;fbclid=x">看看</a><a href="https://shop.test/q?a=1&amp;b=2">不变</a>`);
+    const html = await page(id);
+    assert.match(html, /href="https:\/\/shop\.test\/p\?id=7&amp;copy=2"/);
+    assert.match(html, /href="https:\/\/shop\.test\/q\?a=1&amp;b=2"/);
+    assert.equal(attr(html, "links"), "1");
   });
 });
 

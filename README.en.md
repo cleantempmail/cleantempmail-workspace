@@ -16,7 +16,7 @@ Sign in with Cloudflare, pick domains from your account, and inbound and outboun
 - **Multiple domains**: the sidebar groups mail by domain and address; addresses can have notes and colors
 - **Reply from the receiving address**: mail sent to `sales@a.com` is answered from `sales@a.com`, with `In-Reply-To` / `References`
 - **Choice of sending service**: Cloudflare Email Sending or Resend, chosen per domain, with automatic failover between them
-- **Tracking protection on by default**: tracking pixels removed, remote images loaded through a privacy proxy, tracking parameters stripped from links
+- **Tracking protection on by default**: tracking pixels removed, remote images fetched when mail arrives so opening a message never contacts the sender, tracking parameters stripped from links
 
 All data (D1 + R2, or D1 + KV in no-card mode) stays in your account. The UI is available in Chinese and English.
 

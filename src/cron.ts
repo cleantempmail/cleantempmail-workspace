@@ -3,12 +3,13 @@
 import { ownerCf, purgeExpiredSessions } from "./auth";
 import type { Env } from "./env";
 import { finalizeStale, purgeMessages, retryBlobTrash } from "./mail";
+import { fetchDueImages, trimImages } from "./images";
 import { runScheduled } from "./routes/compose";
 import { refreshNextIntercepts, refreshPendingSending } from "./provision";
 import { refreshDelivery } from "./routes/org";
 import { backfillPending, backfillStep, indexFilesStep, reconcileStats, repairMissingThreads, touch } from "./threads";
 import { getSetting, logEventOnce, now, placeholders, setSetting } from "./util";
-import { blobs } from "./storage";
+import { blobs, storageMode } from "./storage";
 
 // 单个任务出错不影响其他任务；错误记进系统事件（设置 → 系统状态里能看到原因）
 const guard = <T>(env: Env, task: string, fallback: T) => async (e: any): Promise<T> => {
@@ -26,13 +27,17 @@ export async function everyMinute(env: Env): Promise<void> {
   await purgeExpired(env).catch(guard(env, "purge", undefined));
   await repairMissingThreads(env).catch(guard(env, "thread-repair", 0));
   await retryBlobTrash(env).catch(guard(env, "blob-trash", undefined));
+  const last = Number((await getSetting(env, "delivery_checked_at")) ?? 0);
+  const checkDelivery = now() - last > 900;
+  // 收信时没取完的图片。取了的这一分钟跳过后面较重的任务，不超过每次调用的请求次数上限
+  if (!checkDelivery && (await fetchDueImages(env).catch(guard(env, "images", false)))) return;
   if (await backfillPending(env)) await backfillStep(env, 40).catch(guard(env, "backfill", undefined));
   else await indexFilesStep(env).catch(guard(env, "index-files", undefined));
 
   // 每 15 分钟查一次投递状态（需要管理员登录过且 OAuth 勾选了 analytics.read）
-  const last = Number((await getSetting(env, "delivery_checked_at")) ?? 0);
-  if (now() - last > 900) {
+  if (checkDelivery) {
     await setSetting(env, "delivery_checked_at", String(now()));
+    if (storageMode(env) === "lite") await trimImages(env).catch(guard(env, "images-trim", undefined));
     await refreshPendingSending(env).catch((e) => console.warn("refresh sending", e?.message));
     const owner = await ownerCf(env).catch(() => null);
     if (owner && (owner.scope === undefined || owner.scope.split(/\s+/).includes("analytics.read"))) {
@@ -106,4 +111,5 @@ async function dailyTasks(env: Env): Promise<void> {
   await purgeExpiredSessions(env);
   // 地址计数由触发器维护，每天全量校准一次
   await reconcileStats(env);
+  if (storageMode(env) === "r2") await trimImages(env);
 }

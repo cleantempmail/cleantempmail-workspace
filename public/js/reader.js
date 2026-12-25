@@ -23,7 +23,7 @@ export function prefetchThread(t) {
   promise.catch(() => prefetched.delete(t.thread_id));
   prefetched.set(t.thread_id, { at: Date.now(), promise });
   // 最后一封的正文（打开时默认展开的就是它）
-  if (t.id) fetch(htmlUrl(t.id, trusted({ from_addr: t.from_addr }) ? 1 : 0), { credentials: "same-origin" }).catch(() => {});
+  if (t.id) fetch(htmlUrl(t.id, trusted({ from_addr: t.from_addr, spam: store.route.view === "spam" }) ? 1 : 0), { credentials: "same-origin" }).catch(() => {});
   // 只保留最近的几个
   if (prefetched.size > 12) prefetched.delete(prefetched.keys().next().value);
 }
@@ -126,7 +126,8 @@ function senderOf(m) {
 
 function trusted(m) {
   const s = store.settings;
-  if (!s) return false;
+  // 垃圾邮件的图片在收信时不取（取了等于告诉对方这个地址有人用），所以打开时也不自动显示
+  if (!s || m.spam) return false;
   return s.remoteImages === "always" || s.trustedSenders?.includes(m.from_addr);
 }
 
@@ -471,7 +472,7 @@ function bindReader(el, moreActs = []) {
         "-",
         inbox ? { label: m.is_read ? "从这里标为未读" : "标为已读", icon: "mail", onClick: () => messageAction(m, m.is_read ? "unread" : "read") } : null,
         inbox ? { label: "下载原始邮件 (.eml)", icon: "code", onClick: () => (location.href = `/api/messages/${m.id}/raw`) } : null,
-        inbox && m.hasHtml && !trusted(m) ? { label: `总是显示 ${m.from_addr} 的图片`, icon: "image", onClick: () => trustSender(m.from_addr) } : null,
+        inbox && m.hasHtml && !m.spam && !trusted(m) ? { label: `总是显示 ${m.from_addr} 的图片`, icon: "image", onClick: () => trustSender(m.from_addr) } : null,
         inbox ? { label: `屏蔽 ${m.from_addr}`, icon: "ban", onClick: () => blockSender(m.from_addr) } : null,
         "-",
         store.route.view === "trash"
@@ -565,28 +566,39 @@ function hydrateBody(card, m) {
     const trackers = Number(ds.cfmTrackers || 0);
     const links = Number(ds.cfmLinks || 0);
     const remote = Number(ds.cfmRemote || 0);
+    // 图片在收信时已经取好：显示它们不会联系发件人，对方也就不知道你什么时候看了邮件
+    const stored = ds.cfmStored === "1";
+    const missing = Number(ds.cfmMissing || 0);
     const banner = card.querySelector(".remote-banner");
     if (!banner) return;
+    banner.title = "";
+    const reload = (images) => {
+      navigateFrame(frame, frame.src.replace(/images=\d/, `images=${images}`), setup);
+      banner.hidden = true;
+    };
     const blocked = trackers ? `，并移除了 ${trackers} 个追踪像素` : "";
-    if (!frame.src.includes("images=1") && remote) {
+    if (frame.src.includes("images=0") && remote) {
       banner.hidden = false;
       banner.classList.remove("compact");
-      banner.innerHTML = `${icon("shield")}<span>已阻止 ${remote} 张远程图片${blocked}。显示图片时会经隐私代理加载，发件人看不到你的 IP 和设备。</span>
-        <button class="link-btn" data-show-img>显示图片</button><button class="link-btn" data-trust>总是显示此发件人的图片</button>`;
-      banner.querySelector("[data-show-img]").onclick = () => {
-        navigateFrame(frame, frame.src.replace("images=0", "images=1"), setup);
-        banner.hidden = true;
-      };
-      banner.querySelector("[data-trust]").onclick = async () => {
+      banner.innerHTML = `${icon("shield")}<span><span>已阻止 ${remote} 张远程图片${blocked}。</span><span>${stored ? "图片在收信时已经取好，显示时不会联系发件人。" : "显示图片时会经隐私代理加载，发件人看不到你的 IP 和设备，但可能知道你看了邮件。"}</span></span>
+        <button class="link-btn" data-show-img>显示图片</button>${m.spam ? "" : `<button class="link-btn" data-trust>总是显示此发件人的图片</button>`}`;
+      banner.querySelector("[data-show-img]").onclick = () => reload(1);
+      banner.querySelector("[data-trust]")?.addEventListener("click", async () => {
         await trustSender(m.from_addr);
-        navigateFrame(frame, frame.src.replace("images=0", "images=1"), setup);
-        banner.hidden = true;
-      };
+        reload(1);
+      });
+    } else if (missing) {
+      banner.hidden = false;
+      banner.classList.remove("compact");
+      banner.innerHTML = `${icon("image")}<span><span>有 ${missing} 张图片收信时没能取到。</span><span>现在加载的话，发件人可能知道你看了邮件。</span></span><button class="link-btn" data-load-img>现在加载</button>`;
+      banner.querySelector("[data-load-img]").onclick = () => reload(2);
     } else if (trackers || links) {
       const parts = [trackers ? `已拦截 ${trackers} 个追踪像素` : "", links ? `清理了 ${links} 个跟踪链接` : ""].filter(Boolean);
       banner.hidden = false;
       banner.classList.add("compact");
-      banner.title = "图片经隐私代理加载，发件人无法得知你何时打开邮件、你的 IP、位置和设备；链接里的跟踪参数已移除";
+      banner.title = stored
+        ? "图片在收信时已经取好，打开邮件不会联系发件人；链接里的跟踪参数已移除"
+        : "图片经隐私代理加载，发件人看不到你的 IP、位置和设备；链接里的跟踪参数已移除";
       banner.innerHTML = `${icon("shieldCheck")}<span>${parts.join(" · ")}</span>`;
     } else banner.hidden = true;
   };
