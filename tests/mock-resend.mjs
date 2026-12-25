@@ -1,6 +1,6 @@
 // 模拟外部接口：
 //   /…        Resend：记录发出的邮件，返回 id 和 message_id
-//   /img/…    发件人的图片服务器：记录每次请求（/__img 查看）；?fail=1 的图片在 /__img?up=1 之前返回 503，?slow=毫秒 的延迟返回
+//   /img/…    发件人的图片服务器：记录每次请求（/__img 查看）；?fail=1 的图片在 /__img?up=1 之前返回 503，?slow=毫秒 的延迟返回，?bytes=字节 的返回指定大小
 //   /cf/…     Cloudflare：域名、MX 记录、Email Routing、路由规则、Catch-all（只实现添加域名用到的部分）
 import { createServer } from "node:http";
 
@@ -110,6 +110,7 @@ export async function startMockResend() {
       if (url.searchParams.has("fail") && !imagesUp) return json(503, {});
       if (url.searchParams.has("gone")) return json(404, {});
       res.writeHead(200, { "Content-Type": "image/png" });
+      if (url.searchParams.has("bytes")) return res.end(Buffer.alloc(Number(url.searchParams.get("bytes")), 0x89));
       return res.end(Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(req.url)]));
     }
     if (url.pathname === "/cf/__state") return json(200, cf.zones);
