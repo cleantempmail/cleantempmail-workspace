@@ -3,6 +3,7 @@ import PostalMime, { addressParser, decodeWords, type Email } from "postal-mime"
 import { detectBounce } from "./bounce";
 import type { Env } from "./env";
 import { aiIsSpam, applyRules, blocklistAction, loadRules, parseAuth, type RuleActions } from "./filters";
+import { fetchImages, imageKeys, planImages, wantsImages } from "./images";
 import { notifyNewMail } from "./push";
 import { ftsStatement, peopleText, withFiles } from "./search";
 import { refreshThreads, touch } from "./threads";
@@ -125,6 +126,7 @@ export interface IngestResult {
   threadId?: string;
   forward?: string;
   notify?: boolean;
+  images?: boolean; // 正文里有远程图片要取
 }
 
 // 解析信头（导入的 .eml / mbox 没有现成的 Headers）
@@ -218,6 +220,8 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env, 
     throw e;
   }
   if (res.status !== "stored") return;
+  // 不等它：取图慢时不能拖住收信（对方会以为没收到而重投）。中断了由定时任务接着取
+  if (res.images && ctx) ctx.waitUntil(fetchImages(env, res.id!).catch((e) => console.warn("image prefetch", e?.message)));
   if (res.forward) {
     try {
       await message.forward(res.forward);
@@ -248,7 +252,7 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     return { status: "duplicate" };
   }
 
-  const settings = await getSettings(env, ["pref_spam_score", "pref_ai_spam"]);
+  const settings = await getSettings(env, ["pref_spam_score", "pref_ai_spam", "pref_remote_images", "pref_trusted_senders"]);
   const threshold = settings.pref_spam_score && !Number.isNaN(Number(settings.pref_spam_score)) ? Number(settings.pref_spam_score) : null;
   const auth = parseAuth(hdr);
   const preSpam = input.source === "inbound" && (input.block === "spam" || auth.dmarc === "fail" || (threshold !== null && auth.score !== undefined && auth.score >= threshold));
@@ -401,6 +405,12 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     stmts.push(env.DB.prepare("UPDATE threads SET snooze_until = NULL, unsnoozed_at = ? WHERE thread_id = ? AND snooze_until IS NOT NULL").bind(now(), threadId));
   }
   for (const r of matched) stmts.push(env.DB.prepare("UPDATE rules SET hits = hits + 1 WHERE id = ?").bind(r));
+  // 要取的图片和邮件在同一个事务里记下：邮件一出现在列表里，就知道打开时该读存好的图
+  let images: D1PreparedStatement | null = null;
+  if (html && !bodyFailed && input.source === "inbound" && folder === "inbox" && !spam && wantsImages(settings.pref_remote_images, settings.pref_trusted_senders, fromAddr)) {
+    images = await planImages(env, id, html).catch((e) => (console.warn("plan images", e?.message), null));
+    if (images) stmts.push(images);
+  }
   await env.DB.batch(stmts);
   await refreshThreads(env, threadId === oldThread ? [threadId] : [threadId, oldThread]);
 
@@ -410,6 +420,7 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     threadId,
     forward: input.source === "inbound" ? actions.forward : undefined,
     notify: input.source === "inbound" && folder === "inbox" && !spam && !actions.archive && !actions.mute,
+    images: Boolean(images),
   };
 }
 
@@ -531,9 +542,12 @@ export async function purgeMessages(env: Env, ids: string[]): Promise<void> {
   const keys: string[] = [];
   const touched: { thread_id: string; mailbox: string }[] = [];
   for (const part of chunk(ids, 90)) {
-    const { results } = await env.DB.prepare(
-      `SELECT id, rowid AS rid, thread_id, mailbox, att_count, has_attachments FROM messages WHERE id IN (${placeholders(part.length)})`,
-    ).bind(...part).all<{ id: string; rid: number; thread_id: string; mailbox: string; att_count: number | null; has_attachments: number }>();
+    const [found, images] = await env.DB.batch<any>([
+      env.DB.prepare(`SELECT id, rowid AS rid, thread_id, mailbox, att_count, has_attachments FROM messages WHERE id IN (${placeholders(part.length)})`).bind(...part),
+      env.DB.prepare(`SELECT message_id, items FROM message_images WHERE message_id IN (${placeholders(part.length)})`).bind(...part),
+    ]);
+    const results = found.results as { id: string; rid: number; thread_id: string; mailbox: string; att_count: number | null; has_attachments: number }[];
+    for (const r of images.results as { message_id: string; items: string }[]) keys.push(...imageKeys(r.message_id, r.items));
     for (const r of results) {
       keys.push(`msg/${r.id}/raw.eml`, `msg/${r.id}/body.json`);
       if (r.att_count === null && r.has_attachments) {
@@ -550,6 +564,7 @@ export async function purgeMessages(env: Env, ids: string[]): Promise<void> {
       await env.DB.batch([
         env.DB.prepare(`DELETE FROM messages_fts WHERE rowid IN (${placeholders(results.length)})`).bind(...results.map((r) => r.rid)),
         env.DB.prepare(`DELETE FROM messages WHERE id IN (${placeholders(results.length)})`).bind(...results.map((r) => r.id)),
+        env.DB.prepare(`DELETE FROM message_images WHERE message_id IN (${placeholders(results.length)})`).bind(...results.map((r) => r.id)),
         orphan("thread_labels"),
         orphan("threads"),
       ]);

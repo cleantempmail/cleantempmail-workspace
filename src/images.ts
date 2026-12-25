@@ -1,0 +1,245 @@
+// 收信时就取好正文里的远程图片。
+// 图片代理能藏住你的 IP、位置和设备，但藏不住时间：给每个收件人不同图片网址的邮件（看起来是普通的 logo，认不出是追踪像素），
+// 打开时才去取，对方就知道你什么时候看了。所以改为收信时统一取好存下来，打开时只读存好的，和你什么时候看、看没看都无关。
+//   - 收信入库时记下要取的图片（planImages），随后在后台取（fetchImages）；中断的、对方服务器临时出错的由定时任务接着取
+//   - 第一遍取完之后，没取到的图片不会在打开时自动去取：否则对方只要第一次故意返回错误，就又能知道你何时打开。阅读页给一个手动加载的按钮
+//   - 垃圾邮件不取：取了等于告诉对方这个地址有人用
+import { deleteBlobs } from "./mail";
+import type { Env } from "./env";
+import { imageError, imageResponse, imageTarget, imageType, protectHtml, proxyUrl, relayImage, requestImage, verifyProxy } from "./privacy";
+import { blobs, putMany, storageMode, type PutItem } from "./storage";
+import { chunk, now, placeholders, sha256hex } from "./util";
+
+interface Item {
+  h: string; // 网址的哈希，也是存储位置的一部分
+  u?: string; // 还要取的网址（取到了或不再重试时去掉）
+  n?: number; // 试过几次
+  ok?: 1; // 已存好
+  bad?: 1; // 地址本身打不开或不是图片：再加载也没用，阅读页不提示
+}
+
+const MAX_ITEMS = 120; // 一封邮件最多取这么多张
+const PER_RUN = 40; // 免费版每次调用最多 50 个外部请求：多的留给下一分钟
+const PARALLEL = 6; // Workers 同时最多 6 个连接
+const RUN_MS = 25_000; // 收完信的后台任务大约只有 30 秒，剩下的交给定时任务
+const LEASE = 120; // 处理中途被中断的，过这么多秒由定时任务接手
+const RETRY_AFTER = [300, 3600]; // 第 1、2 次没取到之后隔多久再试
+const MAX_URL = 4096;
+
+// 免绑卡模式存在 D1 / KV 里，空间小得多（免费版 D1 每个库 500 MB，还要留给邮件本身）
+const LIMITS = {
+  r2: { image: 10 * 1024 * 1024, message: 30 * 1024 * 1024, total: 2 * 1024 ** 3 },
+  lite: { image: 3 * 1024 * 1024, message: 6 * 1024 * 1024, total: 150 * 1024 * 1024 },
+};
+
+const imageHash = async (url: string) => (await sha256hex(url)).slice(0, 24);
+const imageKey = (id: string, h: string) => `msg/${id}/img/${h}`;
+export const imageKeys = (id: string, items: string) => (JSON.parse(items) as Item[]).map((i) => imageKey(id, i.h));
+
+// ---------- 收信时 ----------
+
+// 正文里要取的图片（不含追踪像素），返回写入数据库的语句；没有图片时返回 null
+export async function planImages(env: Env, id: string, html: string): Promise<D1PreparedStatement | null> {
+  const urls = new Set<string>();
+  await protectHtml(html, async (url) => {
+    if (url.length <= MAX_URL && imageTarget(url)) urls.add(url);
+    return url;
+  });
+  if (!urls.size) return null;
+  const items: Item[] = await Promise.all([...urls].slice(0, MAX_ITEMS).map(async (u) => ({ h: await imageHash(u), u })));
+  return env.DB.prepare("INSERT OR IGNORE INTO message_images (message_id, next_at, items, created_at) VALUES (?, ?, ?, ?)").bind(id, now() + LEASE, JSON.stringify(items), now());
+}
+
+// 要不要在收信时取：和阅读页「自动显示图片」的条件一致。设为「先询问」的，没点之前不联系发件人
+export function wantsImages(pref: string | null, trustedSenders: string | null, from: string): boolean {
+  if ((pref ?? "always") === "always") return true;
+  try {
+    return (JSON.parse(trustedSenders ?? "[]") as string[]).includes(from);
+  } catch {
+    return false;
+  }
+}
+
+// ---------- 取图 ----------
+
+type Got = { data: Uint8Array; type: string } | { fail: "retry" | "big" | "bad" };
+
+async function fetchOne(target: string, max: number): Promise<Got> {
+  const url = imageTarget(target);
+  if (!url) return { fail: "bad" };
+  try {
+    const res = await requestImage(url);
+    const type = imageType(res.headers.get("Content-Type"));
+    const big = Number(res.headers.get("Content-Length") ?? 0) > max;
+    if (!res.ok || !type || big) {
+      await res.body?.cancel().catch(() => {});
+      if (res.status >= 500 || [408, 425, 429].includes(res.status)) return { fail: "retry" };
+      return { fail: res.ok && type ? "big" : "bad" };
+    }
+    // 没有 Content-Length 的边读边数，超过上限就停
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    const reader = (res.body ?? new Response("").body!).getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel().catch(() => {});
+        return { fail: "big" };
+      }
+      parts.push(value);
+    }
+    if (!size) return { fail: "bad" };
+    const data = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) {
+      data.set(p, at);
+      at += p.byteLength;
+    }
+    return { data, type };
+  } catch {
+    return { fail: "retry" }; // 超时、连不上
+  }
+}
+
+// 取一封邮件还没取到的图片
+export async function fetchImages(env: Env, id: string): Promise<void> {
+  const t = now();
+  // 先占住：处理期间定时任务不会再取同一封
+  const row = await env.DB.prepare("UPDATE message_images SET tries = tries + 1, next_at = ? WHERE message_id = ? AND state < 2 RETURNING tries, items, bytes")
+    .bind(t + LEASE, id)
+    .first<{ tries: number; items: string; bytes: number }>();
+  if (!row) return;
+  const items = JSON.parse(row.items) as Item[];
+  const limit = LIMITS[storageMode(env)];
+  const deadline = Date.now() + RUN_MS;
+  let bytes = row.bytes;
+
+  // 没试过的排在前面；反复中断的（tries 太多）不再取
+  const todo = row.tries > 8 ? [] : items.filter((i) => i.u).sort((a, b) => (a.n ?? 0) - (b.n ?? 0)).slice(0, PER_RUN);
+  if (row.tries > 8) for (const i of items) delete i.u;
+  for (const group of chunk(todo, PARALLEL)) {
+    if (Date.now() > deadline) break;
+    const got = await Promise.all(group.map((i) => fetchOne(i.u!, limit.image)));
+    const puts: PutItem[] = [];
+    const saved = new Map<string, Item>();
+    for (const [k, i] of group.entries()) {
+      const g = got[k];
+      i.n = (i.n ?? 0) + 1;
+      if ("fail" in g) {
+        if (g.fail === "bad") i.bad = 1;
+        if (g.fail !== "retry" || i.n > RETRY_AFTER.length) delete i.u;
+      } else if (bytes + g.data.byteLength > limit.message) {
+        delete i.u;
+      } else {
+        bytes += g.data.byteLength;
+        puts.push({ key: imageKey(id, i.h), value: g.data, opts: { httpMetadata: { contentType: g.type } } });
+        saved.set(imageKey(id, i.h), i);
+      }
+    }
+    const failed = new Set(await putMany(env, puts));
+    for (const p of puts) {
+      const i = saved.get(p.key)!;
+      if (!failed.has(p.key)) {
+        i.ok = 1;
+        delete i.u;
+      } else {
+        bytes -= (p.value as Uint8Array).byteLength;
+        if (i.n! > RETRY_AFTER.length) delete i.u;
+      }
+    }
+  }
+
+  const left = items.filter((i) => i.u);
+  const untried = left.some((i) => !i.n);
+  const state = untried ? 0 : left.length ? 1 : 2;
+  const nextAt = untried ? now() : left.length ? now() + RETRY_AFTER[Math.min(...left.map((i) => i.n!)) - 1] : null;
+  const res = await env.DB.prepare("UPDATE message_images SET state = ?, next_at = ?, items = ?, bytes = ? WHERE message_id = ?")
+    .bind(state, nextAt, JSON.stringify(items), bytes, id)
+    .run();
+  // 取图期间邮件被彻底删除了：刚存的图片也删掉
+  if (!res.meta.changes) await deleteBlobs(env, items.map((i) => imageKey(id, i.h)));
+}
+
+// 定时任务：接着取中断的、没取到的。每分钟最多处理一封，返回是否处理了
+export async function fetchDueImages(env: Env): Promise<boolean> {
+  const due = await env.DB.prepare(
+    `SELECT i.message_id AS id, COALESCE(m.spam, 0) AS spam FROM message_images i LEFT JOIN messages m ON m.id = i.message_id
+     WHERE i.next_at IS NOT NULL AND i.next_at <= ? ORDER BY i.next_at LIMIT 1`,
+  ).bind(now()).first<{ id: string; spam: number }>();
+  if (!due) return false;
+  // 之后被标为垃圾邮件的不再取
+  if (due.spam) await env.DB.prepare("UPDATE message_images SET state = 2, next_at = NULL WHERE message_id = ?").bind(due.id).run();
+  else await fetchImages(env, due.id);
+  return true;
+}
+
+// 存的图片超过总量上限时，从最早的邮件开始清理（之后打开这些邮件时，图片和以前一样在显示时经代理加载）。
+// R2 每天清理一次；免绑卡模式空间小，每 15 分钟一次，而且删文件要用 D1 查询（免费版每次最多 50 次），所以每次少删一点
+export async function trimImages(env: Env): Promise<void> {
+  const mode = storageMode(env);
+  const maxKeys = mode === "r2" ? 5000 : 900;
+  const total = (await env.DB.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM message_images").first<{ n: number }>())?.n ?? 0;
+  let over = total - LIMITS[mode].total;
+  for (let round = 0; over > 0 && round < (mode === "r2" ? 20 : 1); round++) {
+    const { results } = await env.DB.prepare("SELECT message_id, items, bytes FROM message_images WHERE bytes > 0 ORDER BY created_at LIMIT 90").all<{ message_id: string; items: string; bytes: number }>();
+    if (!results.length) return;
+    const drop: string[] = [];
+    const keys: string[] = [];
+    for (const r of results) {
+      if (over <= 0 || keys.length >= maxKeys) break;
+      over -= r.bytes;
+      drop.push(r.message_id);
+      keys.push(...imageKeys(r.message_id, r.items));
+    }
+    await env.DB.prepare(`DELETE FROM message_images WHERE message_id IN (${placeholders(drop.length)})`).bind(...drop).run();
+    await deleteBlobs(env, keys);
+  }
+}
+
+// ---------- 显示时 ----------
+
+export interface ImagePlan {
+  mapImage: (url: string) => Promise<string>;
+  stored: boolean; // 收信时已经取过图：打开邮件不会联系发件人
+  settled: boolean; // 不会再变（可以长时间缓存）
+  missing: () => number; // 没取到、也不会自动去取，但手动加载也许能显示的图片数量
+}
+
+// live = 用户点了「现在加载」：没取到的直接经代理去取
+export async function imagePlan(env: Env, id: string, live: boolean): Promise<ImagePlan> {
+  const row = await env.DB.prepare("SELECT state, items FROM message_images WHERE message_id = ?").bind(id).first<{ state: number; items: string }>();
+  if (!row) return { mapImage: (url) => proxyUrl(env, url), stored: false, settled: true, missing: () => 0 };
+  const items = JSON.parse(row.items) as Item[];
+  const done = new Set(items.filter((i) => i.ok || i.bad).map((i) => i.h));
+  const missing = new Set<string>();
+  return {
+    mapImage: async (url) => {
+      const h = await imageHash(url);
+      if (!done.has(h) && row.state > 0) {
+        if (live) return proxyUrl(env, url);
+        missing.add(h);
+      }
+      return proxyUrl(env, url, id);
+    },
+    stored: row.state > 0,
+    settled: row.state === 2,
+    missing: () => missing.size,
+  };
+}
+
+// 图片链接由服务端签名，只有本服务改写过的邮件图片才能通过
+export async function serveImage(env: Env, q: { u?: string; s?: string; m?: string }, selfHost: string): Promise<Response> {
+  if (!q.u || !q.s) return imageError(400);
+  const target = await verifyProxy(env, q.u, q.s, q.m);
+  if (!target) return imageError(403);
+  if (q.m) {
+    const obj = await blobs(env).get(imageKey(q.m, await imageHash(target)));
+    if (obj) return imageResponse(obj.body, imageType(obj.httpMetadata?.contentType) ?? "image/png");
+    const row = await env.DB.prepare("SELECT state FROM message_images WHERE message_id = ?").bind(q.m).first<{ state: number }>();
+    // 刚收到、第一遍还没取完：和后台取图几乎同时，现在去取不会透露更多
+    if (row && row.state > 0) return imageError(404);
+  }
+  return relayImage(target, selfHost);
+}

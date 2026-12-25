@@ -78,9 +78,12 @@ export async function cron(expr = "* * * * *") {
   await new Promise((r) => setTimeout(r, 300));
 }
 
+// 免绑卡版：一封邮件还存着几张图片
+export const blobCount = (id) => sql(`SELECT COUNT(*) AS n FROM blobs WHERE key LIKE 'msg/${id}/img/%'`, "BLOBS")[0].n;
+
 // 直接对本地数据库执行 SQL（准备数据、检查结果）
-export function sql(query) {
-  const r = spawnSync(npx, ["wrangler", "d1", "execute", "DB", "--local", "--json", "-c", process.env.TEST_CONFIG, "--persist-to", process.env.TEST_PERSIST, "--command", query], { encoding: "utf8" });
+export function sql(query, db = "DB") {
+  const r = spawnSync(npx, ["wrangler", "d1", "execute", db, "--local", "--json", "-c", process.env.TEST_CONFIG, "--persist-to", process.env.TEST_PERSIST, "--command", query], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`SQL 失败：${query}\n${r.stdout}${r.stderr}`);
   const out = JSON.parse(r.stdout);
   return out[out.length - 1].results;

@@ -140,7 +140,7 @@ async function general(body) {
         ${switchHtml("data-shortcuts", prefs.get("shortcuts", true))}</div>
     </section>
     <section class="set-card">
-      <div class="set-row"><div><b>远程图片</b><span>防追踪始终开启：图片经本服务的隐私代理加载，发件人看不到你的 IP、位置和设备；追踪像素和链接里的跟踪参数会被自动移除${admin ? "" : "（由管理员设置）"}</span></div>
+      <div class="set-row"><div><b>远程图片</b><span>防追踪始终开启：发件人看不到你的 IP、位置和设备，追踪像素和链接里的跟踪参数会被自动移除。「自动显示」在收信时就取好图片，打开邮件不会联系发件人，对方不知道你什么时候看的；「先询问」等你点了才去取${admin ? "" : "（由管理员设置）"}</span></div>
         ${admin ? seg("images", [["always", "自动显示"], ["ask", "先询问"]], s.remoteImages) : `<span class="status off">${s.remoteImages === "always" ? "自动显示" : "先询问"}</span>`}</div>
       ${
         s.trustedSenders?.length

@@ -1,7 +1,7 @@
 // 防追踪：移除追踪像素、远程图片经隐私代理加载、清理链接里的跟踪参数
 // 发件人通过远程图片（尤其是 1×1 的追踪像素）得知你何时打开邮件、你的 IP、位置和设备。
 import type { Env } from "./env";
-import { b64url, b64urlDecode, hmacSign } from "./util";
+import { b64url, b64urlDecode, decodeEntities, hmacSign } from "./util";
 
 // 链接里常见的跟踪参数（营销平台、广告点击 ID）
 const TRACKING_PARAM =
@@ -60,18 +60,21 @@ export function cleanLink(href: string): string | null {
 
 // ---------- 图片代理链接 ----------
 
-export async function proxyUrl(env: Env, target: string): Promise<string> {
-  return `/api/img?u=${b64url(new TextEncoder().encode(target))}&s=${await hmacSign(env, target)}`;
+// 带 messageId 的链接优先读收信时存好的图（见 src/images.ts）；不带的每次都经代理去取。邮件 id 也在签名里
+const signed = (target: string, messageId?: string) => (messageId ? `${messageId}\n${target}` : target);
+
+export async function proxyUrl(env: Env, target: string, messageId?: string): Promise<string> {
+  return `/api/img?u=${b64url(new TextEncoder().encode(target))}&s=${await hmacSign(env, signed(target, messageId))}${messageId ? `&m=${messageId}` : ""}`;
 }
 
-export async function verifyProxy(env: Env, u: string, s: string): Promise<string | null> {
+export async function verifyProxy(env: Env, u: string, s: string, messageId?: string): Promise<string | null> {
   let target: string;
   try {
     target = new TextDecoder().decode(b64urlDecode(u));
   } catch {
     return null;
   }
-  const expect = await hmacSign(env, target);
+  const expect = await hmacSign(env, signed(target, messageId));
   if (expect.length !== s.length) return null;
   let diff = 0;
   for (let i = 0; i < s.length; i++) diff |= expect.charCodeAt(i) ^ s.charCodeAt(i);
@@ -97,19 +100,27 @@ export interface PrivacyReport {
   remote: number; // 远程图片数量（未显示时用于提示）
 }
 
-// 改写邮件 HTML。proxy=true 时远程图片改为经代理加载；否则保留原地址，由 CSP 阻止加载
-export async function protectHtml(env: Env, doc: string, proxy: boolean): Promise<{ html: string; report: PrivacyReport }> {
+// HTMLRewriter 读写的是属性的原始文本：网址里的 &amp; 要先还原，否则取图的地址是错的，
+// 第二个以后的跟踪参数（&amp;utm_…）也认不出来。引号由 setAttribute 转义
+const readAttr = (el: Element, name: string) => {
+  const v = el.getAttribute(name);
+  return v === null ? null : decodeEntities(v);
+};
+const writeAttr = (el: Element, name: string, v: string) => el.setAttribute(name, v.replace(/&/g, "&amp;"));
+
+// 改写邮件 HTML。给了 mapImage 时远程图片换成它返回的地址；否则保留原地址，由 CSP 阻止加载
+export async function protectHtml(doc: string, mapImage: ((url: string) => Promise<string>) | null): Promise<{ html: string; report: PrivacyReport }> {
   const report: PrivacyReport = { trackers: 0, links: 0, remote: 0 };
   const isRemote = (v: string | null) => Boolean(v && /^\s*(https?:)?\/\//i.test(v));
   const abs = (v: string) => (v.trim().startsWith("//") ? "https:" + v.trim() : v.trim());
-  const rewriteCss = (css: string) => (proxy ? replaceAsync(css, CSS_URL, async (_m, q, url) => `url(${q}${await proxyUrl(env, url)}${q})`) : Promise.resolve(css));
+  const rewriteCss = (css: string) => (mapImage ? replaceAsync(css, CSS_URL, async (_m, q, url) => `url(${q}${await mapImage(url)}${q})`) : Promise.resolve(css));
 
   let styleBuf = "";
   const rewriter = new HTMLRewriter()
     .on("img", {
       async element(el) {
         el.removeAttribute("srcset");
-        const src = el.getAttribute("src");
+        const src = readAttr(el, "src");
         if (!isRemote(src)) return;
         const url = abs(src!);
         if (isTrackingPixel(url, { width: el.getAttribute("width"), height: el.getAttribute("height"), style: el.getAttribute("style") ?? "" })) {
@@ -118,7 +129,7 @@ export async function protectHtml(env: Env, doc: string, proxy: boolean): Promis
           return;
         }
         report.remote++;
-        if (proxy) el.setAttribute("src", await proxyUrl(env, url));
+        if (mapImage) writeAttr(el, "src", await mapImage(url));
       },
     })
     .on("source", {
@@ -128,20 +139,19 @@ export async function protectHtml(env: Env, doc: string, proxy: boolean): Promis
     })
     .on("[background]", {
       async element(el) {
-        const v = el.getAttribute("background");
+        const v = readAttr(el, "background");
         if (!isRemote(v)) return;
         report.remote++;
-        if (proxy) el.setAttribute("background", await proxyUrl(env, abs(v!)));
+        if (mapImage) writeAttr(el, "background", await mapImage(abs(v!)));
       },
     })
     .on("[style]", {
       async element(el) {
-        const v = el.getAttribute("style")!;
-        if (!/url\(/i.test(v)) return;
-        CSS_URL.lastIndex = 0;
-        if (CSS_URL.test(v)) report.remote++;
-        CSS_URL.lastIndex = 0;
-        el.setAttribute("style", await rewriteCss(v));
+        const v = readAttr(el, "style")!;
+        const n = v.match(CSS_URL)?.length ?? 0;
+        if (!n) return;
+        report.remote += n;
+        writeAttr(el, "style", await rewriteCss(v));
       },
     })
     .on("style", {
@@ -162,9 +172,9 @@ export async function protectHtml(env: Env, doc: string, proxy: boolean): Promis
       element(el) {
         el.removeAttribute("ping");
         el.setAttribute("rel", "noopener noreferrer");
-        const clean = cleanLink(el.getAttribute("href")!);
+        const clean = cleanLink(readAttr(el, "href")!);
         if (clean) {
-          el.setAttribute("href", clean);
+          writeAttr(el, "href", clean);
           report.links++;
         }
       },
@@ -190,40 +200,38 @@ export async function protectHtml(env: Env, doc: string, proxy: boolean): Promis
   return { html, report };
 }
 
-// ---------- 图片代理 ----------
+// ---------- 向发件人的服务器取图 ----------
 const PROXY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 (via Mailcabin ImageProxy)";
-const MAX_IMAGE = 15 * 1024 * 1024;
+export const MAX_IMAGE = 15 * 1024 * 1024;
 
-export async function serveProxiedImage(env: Env, u: string | undefined, s: string | undefined, selfHost: string): Promise<Response> {
-  const fail = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
-  if (!u || !s) return fail(400);
-  const target = await verifyProxy(env, u, s);
-  if (!target) return fail(403);
+export function imageTarget(target: string): URL | null {
   let url: URL;
   try {
     url = new URL(target);
   } catch {
-    return fail(400);
+    return null;
   }
-  if (!/^https?:$/.test(url.protocol) || url.hostname === selfHost || url.username || url.password) return fail(400);
+  return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url : null;
+}
 
-  let res: Response;
-  try {
-    // 不带 Cookie、Referer 和用户的 IP / 设备信息；同一张图片在边缘缓存一天，再次打开不会再请求发件人的服务器
-    res = await fetch(url.toString(), {
-      headers: { "User-Agent": PROXY_UA, Accept: "image/avif,image/webp,image/png,image/*;q=0.8" },
-      redirect: "follow",
-      signal: AbortSignal.timeout(10000),
-      cf: { cacheTtl: 86400, cacheEverything: true },
-    });
-  } catch {
-    return fail(502);
-  }
-  const type = (res.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
-  if (!res.ok || !type.startsWith("image/")) return fail(404);
-  const len = Number(res.headers.get("Content-Length") ?? 0);
-  if (len > MAX_IMAGE) return fail(413);
-  return new Response(res.body, {
+// 不带 Cookie、Referer 和用户的 IP / 设备信息
+export function requestImage(url: URL, cf?: RequestInitCfProperties): Promise<Response> {
+  return fetch(url.toString(), {
+    headers: { "User-Agent": PROXY_UA, Accept: "image/avif,image/webp,image/png,image/*;q=0.8" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(10000),
+    cf,
+  });
+}
+
+// 不是图片时返回 null
+export function imageType(contentType: string | null | undefined): string | null {
+  const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  return type.startsWith("image/") ? type : null;
+}
+
+export function imageResponse(body: BodyInit | null, type: string): Response {
+  return new Response(body, {
     headers: {
       "Content-Type": type,
       "Cache-Control": "private, max-age=86400",
@@ -234,4 +242,23 @@ export async function serveProxiedImage(env: Env, u: string | undefined, s: stri
       "Cross-Origin-Resource-Policy": "same-origin",
     },
   });
+}
+
+export const imageError = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+
+// 现在就去取，边取边返回
+export async function relayImage(target: string, selfHost: string): Promise<Response> {
+  const url = imageTarget(target);
+  if (!url || url.hostname === selfHost) return imageError(400);
+  let res: Response;
+  try {
+    // 同一张图片在边缘缓存一天，再次打开不会再请求发件人的服务器
+    res = await requestImage(url, { cacheTtl: 86400, cacheEverything: true });
+  } catch {
+    return imageError(502);
+  }
+  const type = imageType(res.headers.get("Content-Type"));
+  if (!res.ok || !type) return imageError(404);
+  if (Number(res.headers.get("Content-Length") ?? 0) > MAX_IMAGE) return imageError(413);
+  return imageResponse(res.body, type);
 }

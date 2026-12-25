@@ -1,5 +1,6 @@
 // 模拟外部接口：
 //   /…        Resend：记录发出的邮件，返回 id 和 message_id
+//   /img/…    发件人的图片服务器：记录每次请求（/__img 查看）；?fail=1 的图片在 /__img?up=1 之前返回 503，?slow=毫秒 的延迟返回
 //   /cf/…     Cloudflare：域名、MX 记录、Email Routing、路由规则、Catch-all（只实现添加域名用到的部分）
 import { createServer } from "node:http";
 
@@ -88,6 +89,8 @@ function cloudflare() {
 export async function startMockResend() {
   const unverified = new Set();
   const sent = [];
+  const images = [];
+  let imagesUp = false;
   const cf = cloudflare();
   const server = createServer(async (req, res) => {
     let body = "";
@@ -97,6 +100,18 @@ export async function startMockResend() {
       res.end(JSON.stringify(data));
     };
     const url = new URL(req.url, "http://x");
+    if (url.pathname === "/__img") {
+      if (url.searchParams.has("up")) imagesUp = url.searchParams.get("up") === "1";
+      return json(200, images);
+    }
+    if (url.pathname.startsWith("/img/")) {
+      images.push(req.url);
+      if (url.searchParams.has("slow")) await new Promise((r) => setTimeout(r, Number(url.searchParams.get("slow"))));
+      if (url.searchParams.has("fail") && !imagesUp) return json(503, {});
+      if (url.searchParams.has("gone")) return json(404, {});
+      res.writeHead(200, { "Content-Type": "image/png" });
+      return res.end(Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from(req.url)]));
+    }
     if (url.pathname === "/cf/__state") return json(200, cf.zones);
     if (url.pathname === "/cf/__fail-dns") {
       cf.zones[url.searchParams.get("zone")].failDns = url.searchParams.get("on") === "1";

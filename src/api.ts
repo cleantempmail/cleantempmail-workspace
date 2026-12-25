@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cfClient, loadSession, OPTIONAL_SCOPES, oauthConfigured, requireAdmin, requireSession, ReauthError, SCOPES, sessionTokenScope, workerAccountId } from "./auth";
 import type { AppEnv } from "./env";
-import { serveProxiedImage } from "./privacy";
+import { serveImage } from "./images";
 import { account } from "./routes/account";
 import { RESEND_FREE_DOMAINS, resendKey, SendError, type Provider } from "./providers";
 import { checkHealth, connectResend, fixHealth, provisionDomain, refreshSendStatus, releaseResend, removeDomain, resendUsage, RestoreError, setFallback, setupSending } from "./provision";
@@ -74,7 +74,7 @@ api.get("/me", async (c) => {
 });
 
 // 图片隐私代理：链接由服务端签名（只有本服务改写过的邮件图片才能通过），所以不依赖登录 Cookie
-api.get("/img", (c) => serveProxiedImage(c.env, c.req.query("u"), c.req.query("s"), new URL(c.req.url).hostname));
+api.get("/img", (c) => serveImage(c.env, { u: c.req.query("u"), s: c.req.query("s"), m: c.req.query("m") }, new URL(c.req.url).hostname));
 
 api.use("*", requireSession);
 
