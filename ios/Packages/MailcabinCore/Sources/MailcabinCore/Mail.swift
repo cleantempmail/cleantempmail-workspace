@@ -308,6 +308,8 @@ public struct MailStats: Codable, Sendable, Equatable {
     public var snoozed: Int
     public var spam: Int
     public var labels: [LabelCount]
+    /// 邮箱的设置：always 或 ask（先询问）。旧版本没有
+    public var remoteImages: String?
 
     public static let empty = MailStats(unread: 0, mailboxes: [], drafts: 0, snoozed: 0, spam: 0, labels: [])
 }

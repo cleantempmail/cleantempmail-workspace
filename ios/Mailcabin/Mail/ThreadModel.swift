@@ -12,6 +12,9 @@ final class ThreadModel {
     private(set) var detail: ThreadDetail?
     private(set) var error: String?
     private(set) var offline = false
+    /// 从服务端取到过几次。0：显示的还是手机里存的，里面的「是不是垃圾邮件」可能过时了
+    private(set) var refreshed = 0
+    let inSpam: Bool
     var expanded: Set<String> = []
     let gate = AIGate()
 
@@ -24,9 +27,10 @@ final class ThreadModel {
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private var settled = false
 
-    init(id: String, trash: Bool, side: MailSide, app: AppModel) {
+    init(id: String, trash: Bool, spam: Bool, side: MailSide, app: AppModel) {
         self.id = id
         self.trash = trash
+        inSpam = spam
         self.side = side
         self.app = app
     }
@@ -49,6 +53,7 @@ final class ThreadModel {
             show(fresh)
             error = nil
             offline = false
+            refreshed += 1
             await app.cache.save(fresh, .thread, id)
             return true
         } catch {

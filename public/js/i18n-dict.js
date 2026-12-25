@@ -1003,6 +1003,7 @@ export const EXACT = {
   "请求格式错误": "Malformed request",
   "state 校验失败，请重新登录": "State check failed. Please sign in again.",
   "这套邮箱已绑定到另一个 Cloudflare 用户。团队成员请在登录页使用「成员登录」。": "This mailbox is already linked to another Cloudflare user. Team members should use member sign-in on the login page.",
+  "这个邮箱是用 API 令牌设置的，请用管理员密码登录": "This mailbox was set up with an API token. Sign in with the admin password.",
   "登录链接无效或已过期，请重新获取。": "This sign-in link is invalid or has expired. Please request a new one.",
   "该成员已被停用。": "This member has been disabled.",
   "没有可用的发件域名": "No sending domain available",

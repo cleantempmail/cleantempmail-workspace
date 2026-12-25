@@ -44,7 +44,11 @@ struct SettingsView: View {
                 } header: {
                     Text("阅读")
                 } footer: {
-                    Text("图片由你的邮箱代为加载，发件人看不到你的位置和设备，也不知道你什么时候看了邮件。")
+                    if mail.stats.remoteImages == "ask" {
+                        Text("图片由你的邮箱代为加载，发件人看不到你的位置和设备。你的邮箱在网页版里设成了「先询问」，除了信任的发件人，图片要点一下才显示。")
+                    } else {
+                        Text("图片由你的邮箱代为加载，发件人看不到你的位置和设备。邮箱服务 1.6 起，新邮件的图片在收信时就已取好，发件人也不知道你什么时候看了邮件。垃圾邮件的图片不自动显示。")
+                    }
                 }
                 if app.config.pushRelay != nil, !app.isDemo { NotificationSection() }
                 Section {
@@ -123,7 +127,7 @@ private struct AccountSection: View {
                 if let email = mail.me?.email ?? account.email { LabeledContent("账户", value: email) }
                 if let url = account.urls.first { NavigationLink { WebVersionView(url: url, mail: mail) } label: { SettingsLabel(title: "网页版", icon: "desktopcomputer", color: .indigo, value: url.host() ?? "") } }
             }
-            if !mail.domains.isEmpty { NavigationLink { DomainList(mail: mail) } label: { SettingsLabel(title: "域名", icon: "globe", color: .blue, value: String(localized: "\(mail.domains.count) 个")) } }
+            if !mail.domains.isEmpty || (mail.isAdmin && mail.domainsLoaded) { NavigationLink { DomainList(mail: mail) } label: { SettingsLabel(title: "域名", icon: "globe", color: .blue, value: mail.domains.isEmpty ? "" : String(localized: "\(mail.domains.count) 个")) } }
             NavigationLink { AddressList(mail: mail) } label: { SettingsLabel(title: "地址", icon: "at", color: .green, value: mail.addresses.isEmpty ? "" : String(localized: "\(mail.addresses.count) 个")) }
             if mail.isAdmin { NavigationLink { MemberList(mail: mail) } label: { SettingsLabel(title: "团队成员", icon: "person.2.fill", color: .orange) } }
         }

@@ -12,6 +12,7 @@ struct ThreadListView: View {
     @State private var picked: Set<MailThread.ID> = []
     @State private var choosing: ThreadChoice?
     @State private var confirmingEmpty = false
+    @State private var addingDomain = false
 
     var body: some View {
         List(selection: $openThread) {
@@ -35,7 +36,8 @@ struct ThreadListView: View {
             if list.loadingMore { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).id(UUID()) }
         }
         .listStyle(.plain)
-        .overlay { ListPlaceholder(list: list, domain: app.account?.domain, waiting: app.waitingForDomain) }
+        .overlay { ListPlaceholder(list: list, domain: app.account?.domain, waiting: app.waitingForDomain, addDomain: mail.isAdmin && mail.domainsLoaded && mail.domains.isEmpty && app.account?.domain == nil ? { addingDomain = true } : nil) }
+        .sheet(isPresented: $addingDomain) { AddDomainView(mail: mail) }
         .navigationTitle(selecting ? String(localized: "已选 \(picked.count) 个") : list.folder.title(labels: mail.labels))
         .subtitle(subtitle)
         .navigationBarTitleDisplayMode(selecting ? .inline : .automatic)
@@ -213,6 +215,8 @@ private struct ListPlaceholder: View {
     let list: ThreadListModel
     let domain: String?
     let waiting: Bool
+    /// 邮箱里一个域名都没有时，管理员从这里接通
+    let addDomain: (() -> Void)?
 
     var body: some View {
         if !list.threads.isEmpty {
@@ -236,6 +240,14 @@ private struct ListPlaceholder: View {
                 Label(waiting ? "邮箱建好了" : "收件箱是空的", systemImage: "tray")
             } description: {
                 if waiting { Text("等域名生效后，任意名字@\(domain) 都能收信。") } else { Text("发到 任意名字@\(domain) 的邮件都会出现在这里。") }
+            }
+        } else if list.folder == .inbox, let addDomain {
+            ContentUnavailableView {
+                Label("还没有域名", systemImage: "globe")
+            } description: {
+                Text("接通一个域名后，发到它任意地址的邮件都会进来。")
+            } actions: {
+                Button("添加域名", action: addDomain).buttonStyle(.borderedProminent)
             }
         } else {
             ContentUnavailableView("这里还没有邮件", systemImage: list.folder.icon)

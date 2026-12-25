@@ -189,6 +189,57 @@ struct FakeCloudflareTests {
         #expect(!login.claimed)
     }
 
+    @Test("命令行部署的邮箱：授权后直接认出来并登录，不当成新用户") func selfHosted() async throws {
+        try await fake.control("__reset")
+        let ready = try await open()
+        let deployer = try fake.deployer(fake.api(ready.session))
+        let account = ready.deployment.accountID
+        #expect(try await deployer.selfHosted(account: account).isEmpty, "应用自己开通的不算")
+
+        // 改成命令行部署的样子：名字不同、没有应用的标记、关了 workers.dev、用自己的域名
+        try await fake.control("__selfhost", ["name": "cf-mailbox", "host": "web.example-mail.com"])
+        #expect(try await deployer.existingDeployment(account: account) == nil)
+        let found = try #require(try await deployer.selfHosted(account: account).first)
+        #expect(found.worker == "cf-mailbox" && found.urls == [ready.deployment.url] && found.owner == .me)
+        let (url, login) = try await found.login(cloudflare: ready.session.accessToken(), http: fake.http)
+        #expect(!login.claimed)
+        #expect(try await MailboxClient(url: url, session: login.session, http: fake.http).domains().map(\.name) == ["example-mail.com"])
+
+        // 先看管理员是谁再决定发不发授权
+        for (value, owner) in [("someone-else", SelfHosted.Owner.other), ("token:abc", .token)] {
+            _ = try await fake.http.send(URLRequest("POST", fake.origin.appending(path: "__sql"), body: Data("UPDATE settings SET value = '\(value)' WHERE key = 'owner_user_id'".utf8)))
+            let mailbox = try #require(try await deployer.selfHosted(account: account).first)
+            #expect(mailbox.owner == owner && mailbox.needsPassword)
+            await #expect { try await mailbox.login(cloudflare: ready.session.accessToken(), http: fake.http) } throws: {
+                ($0 as? MailboxError)?.status == 403 && ($0 as? MailboxError)?.code == (owner == .other ? "other_owner" : nil)
+            }
+        }
+        _ = try await fake.http.send(URLRequest("POST", fake.origin.appending(path: "__sql"), body: Data("DELETE FROM settings WHERE key = 'owner_user_id'".utf8)))
+        #expect(try await deployer.selfHosted(account: account).first?.owner == .nobody)
+
+        // 没有自己的域名、也关了 workers.dev：打不开，不列出来
+        try await fake.control("__selfhost", ["name": "cf-mailbox"])
+        #expect(try await deployer.selfHosted(account: account).isEmpty)
+        // 别的网站：不把授权发给它
+        let other = SelfHosted(worker: "x", urls: [fake.origin])
+        await #expect { try await other.login(cloudflare: "t", http: fake.http) } throws: { ($0 as? MailboxError)?.status == 0 }
+    }
+
+    @Test("workers.dev 打不开的地区：换手机和更新都改用自己域名下的网址") func blockedWorkersDev() async throws {
+        try await fake.control("__reset")
+        let ready = try await open()
+        let inspector = DomainInspector(api: fake.api(ready.session), services: fake.services, http: fake.http)
+        #expect(await inspector.attachAddress(zone: ready.zone, deployment: ready.deployment) != nil)
+        var blocked = fake.services
+        blocked.mailboxURL = { _, _ in URL(string: "http://127.0.0.1:9")! }
+        let deployer = Deployer(api: fake.api(ready.session), services: blocked, http: fake.http, server: try ServerBundle(directory: serverDirectory!))
+        let found = try #require(try await deployer.existingDeployment(account: ready.deployment.accountID))
+        let urls = await deployer.urls(of: found)
+        #expect(urls.count == 2 && urls.last == found.url)
+        #expect(await MailboxClient.firstReachable(urls, http: fake.http) == ready.deployment.url)
+        _ = try await deployer.deploy(account: ready.deployment.accountID) // 不会卡在等 workers.dev
+    }
+
     private func secretOf(_ worker: String) async throws -> String? {
         let scripts = try await fake.control("__state")["scripts"] as? [String: [String: Any]]
         return (scripts?[worker]?["bindings"] as? [[String: Any]])?.first { $0["name"] as? String == "APP_SECRET" }?["text"] as? String
@@ -359,7 +410,7 @@ struct FakeCloudflareTests {
         let message = try #require(detail.messages.first)
         #expect(message.isSent && message.to.map(\.address) == ["friend@gmail.com"] && message.files.map(\.filename) == ["报价 单.pdf"])
         #expect(try await box.attachment(message: message.id, index: 0) == file)
-        #expect(try await box.html(message: message.id, images: false).contains("见附件"))
+        #expect(try await box.html(message: message.id, images: .blocked).contains("见附件"))
 
         // 定时
         let later = try await box.send(OutgoingMail(from: "me@example-mail.com", to: ["a@b.co"], subject: "明天发", text: "x"), draft: "draft-b", at: Date().addingTimeInterval(86400))

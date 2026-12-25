@@ -19,6 +19,17 @@ node ios/store/compose.mjs
 
 审核用的测试邮箱和密码只填在 App Store Connect 里，**不要写进这个仓库**（仓库是公开的）。
 
+## 发新版
+
+```bash
+npm run ios:testflight        # 打包上传，先在 TestFlight 实测
+npm run ios:submit            # 只检查：列出会提交的版本、构建和更新说明
+npm run ios:submit -- --yes   # 提交审核，通过后自动发布
+npm run ios:status            # 查审核状态
+```
+
+版本号改 `ios/project.yml` 的 `MARKETING_VERSION`，更新说明写在 `listing.json` 的 `whatsNew`。都用 App Store Connect API 密钥，不用登录网页。密钥和编号放在 `ios/secrets/`（不提交），格式见 `ios/scripts/appstore.mjs` 开头。它对公司的所有 App 都有效，泄露了要马上到「用户和访问 → 集成」撤销。
+
 ## 申报内容的依据
 
 **App 隐私：不收集数据。** 苹果说的「收集」指把数据传出设备，并且开发者或合作方能在处理完请求之后继续访问。

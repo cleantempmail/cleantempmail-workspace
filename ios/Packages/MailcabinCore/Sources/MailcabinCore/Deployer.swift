@@ -154,7 +154,8 @@ public struct Deployer: Sendable {
         let url = services.mailboxURL(worker, subdomain)
 
         progress(.starting)
-        try await waitUntilReachable(url)
+        // 有自己的域名时一起试：有些地区打不开 workers.dev
+        try await waitUntilReachable(((try? await customURLs(account, worker)) ?? []) + [url])
         return Deployment(accountID: account, worker: worker, url: url, storage: storage, version: server.manifest.version)
     }
 
@@ -318,7 +319,7 @@ public struct Deployer: Sendable {
 
     private struct Subdomain: Codable { var subdomain: String }
 
-    private func accountSubdomain(_ account: String) async throws -> String? {
+    func accountSubdomain(_ account: String) async throws -> String? {
         do {
             return try await api.get("accounts/\(account)/workers/subdomain", as: Subdomain.self).subdomain.nonEmpty
         } catch let error as CloudflareError where error.has(10007) || error.status == 404 {
@@ -342,13 +343,12 @@ public struct Deployer: Sendable {
     }
 
     /// 新网址的证书和路由要过一会儿才生效
-    private func waitUntilReachable(_ url: URL) async throws {
-        struct Me: Decodable { var loggedIn: Bool }
+    private func waitUntilReachable(_ urls: [URL]) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + reachableTimeout
         var ready = 0
         while clock.now < deadline {
-            if let (data, response) = try? await http.send(URLRequest("GET", url.appending(path: "api/me"))), response.statusCode == 200, (try? JSONDecoder().decode(Me.self, from: data)) != nil {
+            if await MailboxClient.firstReachable(urls, http: http) != nil {
                 ready += 1
                 if ready == 2 { return } // 连续两次都通才算：刚生效时各个节点有先后
                 continue

@@ -28,12 +28,17 @@ struct MessageCard: View {
             if open {
                 MessageWarnings(message: message)
                 if let translation = model.translations[message.id] { AssistCard(title: "译文", state: translation) { model.closeTranslation(message.id) } }
-                MessageBody(message: message, allowImages: mail.app.remoteImages, write: write)
+                MessageBody(message: message, allowImages: showsImages, refreshed: model.refreshed, write: write)
                 if !message.files.isEmpty { AttachmentGrid(message: message) }
             }
         }
         .card()
     }
+}
+
+private extension MessageCard {
+    /// 垃圾邮件的图片不自动显示；邮箱设成「先询问」时也要点了才显示
+    var showsImages: Bool { mail.app.remoteImages && mail.showsImages(from: message.sender.address) && !message.spam && !(model.inSpam && model.refreshed == 0) }
 }
 
 private struct MessageHeader: View {
@@ -160,51 +165,112 @@ private struct MessageWarnings: View {
 private struct MessageBody: View {
     let message: MailMessage
     let allowImages: Bool
+    /// 会话从服务端刷新过几次：正文上次没取到的，刷新后再试
+    let refreshed: Int
     let write: (ComposeRequest) -> Void
     @Environment(AppModel.self) private var app
+    @Environment(ToastCenter.self) private var toasts
     @State private var html: String?
-    @State private var showImages = false
+    /// 现在显示的正文是按哪种方式取的
+    @State private var loaded: MailboxClient.RemoteImages?
+    /// 用户点了「显示图片」或「现在加载」
+    @State private var chosen: MailboxClient.RemoteImages?
     @State private var showQuotes = false
     @State private var info = MailWebView.PageInfo()
     @State private var failed = false
 
-    private var images: Bool { allowImages || showImages }
+    private struct Request: Equatable { var images: MailboxClient.RemoteImages; var attempt: Int }
+    private var standard: MailboxClient.RemoteImages { allowImages ? .shown : .blocked }
+    private var images: MailboxClient.RemoteImages { chosen ?? standard }
+    /// 收信时没取到、也没有自动去取的图片
+    private var missing: Int { images == .shown && loaded == .shown ? html.map { Self.number("missing", $0) ?? 0 } ?? 0 : 0 }
 
     var body: some View {
-        if message.hasHTML, !failed {
-            VStack(alignment: .leading, spacing: 10) {
-                if !images, info.blockedImages > 0 {
-                    Button("显示图片", systemImage: "photo") { showImages = true }.font(.subheadline).buttonStyle(.bordered).controlSize(.small)
+        Group {
+            if message.hasHTML, !failed {
+                VStack(alignment: .leading, spacing: 10) {
+                    if images == .blocked, info.blockedImages > 0 {
+                        Button("显示图片", systemImage: "photo") { chosen = .shown }.font(.subheadline).buttonStyle(.bordered).controlSize(.small)
+                    } else if missing > 0 {
+                        MissingImagesNotice(count: missing) { chosen = .live }
+                    }
+                    if let html {
+                        MailWebView(html: html, showQuotes: showQuotes, client: app, info: $info, write: write)
+                            .frame(height: max(info.height, 22))
+                            .background(MailWebView.isPlain(html) ? .clear : .white)
+                            .clipShape(.rect(cornerRadius: MailWebView.isPlain(html) ? 0 : 10))
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                    }
+                    if info.hasQuotes { QuoteToggle(on: $showQuotes) }
                 }
-                if let html {
-                    MailWebView(html: html, showQuotes: showQuotes, client: app, info: $info, write: write)
-                        .frame(height: max(info.height, 22))
-                        .background(MailWebView.isPlain(html) ? .clear : .white)
-                        .clipShape(.rect(cornerRadius: MailWebView.isPlain(html) ? 0 : 10))
-                } else {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                }
-                if info.hasQuotes { QuoteToggle(on: $showQuotes) }
+            } else {
+                PlainTextBody(text: message.text.isEmpty ? message.snippet : message.text)
             }
-            .task(id: images) { await load() }
-        } else {
-            PlainTextBody(text: message.text.isEmpty ? message.snippet : message.text)
         }
+        .task(id: Request(images: images, attempt: failed ? refreshed : 0)) { if message.hasHTML { await load() } }
     }
 
     private func load() async {
         let (id, images) = (message.id, images)
-        let key = "\(id)-\(images)"
-        if html == nil, let saved = await app.cache.data(.html, key) { html = String(decoding: saved, as: UTF8.self) }
-        do {
-            // 同一封邮件的正文不会变：手机里有就不再下载
-            if html != nil, await app.cache.data(.html, key) != nil { return }
-            let fresh = try await app.call { try await $0.html(message: id, images: images) }
-            html = fresh
-            await app.cache.save(data: Data(fresh.utf8), .html, key)
-        } catch {
-            if html == nil { failed = true }
+        if html != nil, loaded == images { return }
+        let key = "\(id)-\(images == .shown)"
+        // 先显示手机里存的，没有网络时也能看
+        var saved: String?
+        if images != .live, let data = await app.cache.data(.html, key) {
+            let text = String(decoding: data, as: UTF8.self)
+            (html, loaded, failed, saved) = (text, images, false, text)
+            if Self.isFinal(text, images) { return }
         }
+        do {
+            let fresh = try await app.call { try await $0.html(message: id, images: images) }
+            guard !Task.isCancelled else { return }
+            if saved.map(Self.content) != Self.content(fresh) { html = fresh }
+            (loaded, failed) = (images, false)
+            // 点了才加载的不存：它的图片网址每次打开都会去找发件人
+            if images != .live { await app.cache.save(data: Data(fresh.utf8), .html, key) }
+        } catch {
+            guard !Task.isCancelled, saved == nil else { return }
+            if html == nil { return failed = true }
+            // 点了按钮没加载成：恢复成现在显示的样子，已经看得到的图片不收回
+            if chosen != nil {
+                chosen = loaded == standard ? nil : loaded
+                toasts.error(error)
+            }
+        }
+    }
+
+    // MARK: 服务端写在正文标签上的说明（旧版本的邮箱没有）
+
+    private static func number(_ name: String, _ html: String) -> Int? {
+        guard let start = html.range(of: "data-cfm-\(name)=\"") else { return nil }
+        return Int(html[start.upperBound...].prefix { $0.isNumber })
+    }
+
+    /// 存下来的正文不会再变：图片都取好了，或者本来就没有图片
+    private static func isFinal(_ html: String, _ images: MailboxClient.RemoteImages) -> Bool {
+        guard let stored = number("stored", html) else { return false }
+        return images == .blocked || number("remote", html) == 0 || (stored == 1 && number("missing", html) == 0)
+    }
+
+    /// 只比较看得见的内容：图片取完后 stored 会从 0 变成 1，不值得重新加载网页
+    private static func content(_ html: String) -> String { html.replacing(/\ data-cfm-stored="\d+"/, with: "") }
+}
+
+/// 收信时有图片没取到：不自动去取，由用户决定
+struct MissingImagesNotice: View {
+    let count: Int
+    let load: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("有 \(count) 张图片收信时没能取到", systemImage: "photo.badge.exclamationmark").font(.subheadline)
+            Text("现在加载的话，发件人可能知道你看了邮件。").font(.footnote).foregroundStyle(.secondary)
+            Button("现在加载", action: load).font(.subheadline).buttonStyle(.bordered).controlSize(.small)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.fill.quaternary, in: .rect(cornerRadius: 12))
     }
 }
 

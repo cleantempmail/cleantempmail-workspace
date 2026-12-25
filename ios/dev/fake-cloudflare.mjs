@@ -511,9 +511,18 @@ export async function startFakeCloudflare({ port = 8787, quiet = false } = {}) {
     if (path === "/__set") return Object.assign(S, req.json()), [200, { ok: true }];
     if (path === "/__state") {
       const { tokens, codes, refresh, uploads, files, live, ...rest } = S;
-      return [200, { ...rest, scripts: Object.fromEntries(Object.entries(S.scripts).map(([k, s]) => [k, { bindings: s.meta.bindings, compatibility_date: s.meta.compatibility_date, assets: s.meta.assets.config, crons: s.crons, dev: s.dev }])), mailbox }];
+      return [200, { authorizations: Object.keys(S.refresh).length, ...rest, scripts: Object.fromEntries(Object.entries(S.scripts).map(([k, s]) => [k, { bindings: s.meta.bindings, compatibility_date: s.meta.compatibility_date, assets: s.meta.assets.config, crons: s.crons, dev: s.dev }])), mailbox }];
     }
     if (path === "/__sql") return [200, await runSql(S.d1.find((d) => d.name === (url.searchParams.get("db") ?? "mailcabin")).uuid, req.body.toString("utf8"))];
+    // 把应用开通的邮箱改成用户自己用命令行部署的样子：换名字、去掉标记、关掉 workers.dev，host 是它自己的域名
+    if (path === "/__selfhost") {
+      const [old] = Object.values(S.scripts);
+      const name = url.searchParams.get("name");
+      const host = url.searchParams.get("host");
+      S.scripts = { [name]: { ...old, id: name, dev: false, meta: { ...old.meta, bindings: old.meta.bindings.filter((b) => !b.name.startsWith("DEPLOYED_")) } } };
+      S.domains = host ? [{ id: id(), hostname: host, service: name }] : [];
+      return [200, { ok: true }];
+    }
     if (path === "/__cron") return [(await fetch(`${mailbox}/cdn-cgi/local/scheduled?cron=${encodeURIComponent(url.searchParams.get("cron") ?? "* * * * *")}`)).status, {}];
     if (path === "/__deliver") {
       // 投递一封信：和真的一样，只有 catch-all 指向这个 Worker 的域名才收得到

@@ -13,6 +13,17 @@ struct DomainList: View {
                 Text("每个域名下，@ 前面写什么都能收到信。")
             }
         }
+        .overlay {
+            if mail.domains.isEmpty {
+                ContentUnavailableView {
+                    Label("还没有域名", systemImage: "globe")
+                } description: {
+                    Text("接通一个域名后，发到它任意地址的邮件都会进来。")
+                } actions: {
+                    if mail.isAdmin { Button("添加域名") { adding = true }.buttonStyle(.borderedProminent) }
+                }
+            }
+        }
         .navigationTitle("域名")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if mail.isAdmin { ToolbarItem(placement: .topBarTrailing) { Button("添加域名", systemImage: "plus") { adding = true } } } }
@@ -88,7 +99,7 @@ struct DomainDetail: View {
                     }
                     if let stage = app.resend.stages[name] {
                         ResendStageRow(stage: stage) { connecting = true }
-                    } else if domain.send_status == "pending" { LabeledContent("状态") { Button("正在验证，点这里刷新") { run { try await $0.refreshSending(domain: name) } }.disabled(working) } }
+                    } else if domain.send_status == "pending" { LabeledContent("状态") { Button("正在验证，点这里刷新") { run(authorized: false) { try await $0.refreshSending(domain: name) } }.disabled(working) } }
                 } footer: {
                     if let stage = app.resend.stages[name] {
                         if stage == .configuring || stage == .verifying { ResendStageRow.footer }
@@ -138,11 +149,12 @@ struct DomainDetail: View {
         }
     }
 
-    private func run(_ work: @escaping @Sendable (MailboxClient) async throws -> Void) {
+    /// authorized：这件事要不要用到 Cloudflare 授权。用不到的就不带
+    private func run(authorized: Bool = true, _ work: @escaping @Sendable (MailboxClient) async throws -> Void) {
         Task {
             working = true
             defer { working = false }
-            do { try await app.manage(work) } catch { self.error = error }
+            do { if authorized { try await app.manage(work) } else { try await app.call(work) } } catch { self.error = error }
             await mail.refreshDomains()
         }
     }
@@ -316,6 +328,7 @@ struct AddDomainView: View {
             if let places = reply.conflict?.destinations, !places.isEmpty { return conflict = places }
             guard reply.ok else { throw MailboxError(status: 400, message: reply.steps.last { !$0.ok }?.detail ?? "", code: nil) }
             withAnimation { result = reply }
+            app.adopt(domain: zone.name)
             await mail.refreshDomains()
         } catch { self.error = error }
     }

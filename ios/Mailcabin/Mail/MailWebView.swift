@@ -44,7 +44,8 @@ struct MailWebView: UIViewRepresentable {
         context.coordinator.parent = self
         if context.coordinator.loaded != html {
             context.coordinator.loaded = html
-            view.loadHTMLString(Self.document(html), baseURL: MailResourceHandler.base)
+            context.coordinator.quotes = showQuotes
+            view.loadHTMLString(Self.document(html, quotesOpen: showQuotes), baseURL: MailResourceHandler.base)
         } else if context.coordinator.quotes != showQuotes {
             context.coordinator.quotes = showQuotes
             view.evaluateJavaScript("cfmQuotes(\(showQuotes))", in: nil, in: .defaultClient)
@@ -57,9 +58,9 @@ struct MailWebView: UIViewRepresentable {
     }
 
     /// 服务端的安全策略在响应头里，这里直接加载内容，所以写进页面本身
-    static func document(_ html: String) -> String {
+    static func document(_ html: String, quotesOpen: Bool = false) -> String {
         let style = isPlain(html) ? #"<style id="cfm-plain">\#(plainStyle)</style>"# : ""
-        let security = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: \#(MailResourceHandler.scheme):; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">"#
+        let security = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: \#(MailResourceHandler.scheme):; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">"# + (quotesOpen ? #"<meta name="cfm-quotes" content="open">"# : "")
         // 没说明宽度的页面，系统会按电脑宽度排版再缩小，字小得看不清
         let policy = html.contains("name=\"viewport\"") || html.contains("name=viewport") ? security : security + #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
         if let head = html.range(of: "<head>") { return html.replacingCharacters(in: head, with: "<head>" + policy).replacingOccurrences(of: "</head>", with: style + "</head>") }
@@ -105,7 +106,7 @@ struct MailWebView: UIViewRepresentable {
       // 折叠屏展开、转屏、分屏：按新的宽度从头量，否则还是按原来的宽度缩放，下半截会被切掉
       window.cfmResize = () => { clearTimeout(resizing); resizing = setTimeout(() => { width = 0; viewport.content = original; setTimeout(measure, 60); }, 80); };
       window.cfmQuotes = (on) => { document.body.classList.toggle('cfm-hide-quotes', !on); measure(); };
-      if (hasQuotes) document.body.classList.add('cfm-hide-quotes');
+      if (hasQuotes && !document.querySelector('meta[name=cfm-quotes]')) document.body.classList.add('cfm-hide-quotes');
       // 个人邮件末尾（以及折叠的引用前面）常有一串空行，去掉它们留下的空白
       if (document.getElementById('cfm-plain')) {
         const empty = (n) => n.nodeType === 8 || (n.nodeType === 3 ? !n.data.replace(/[\\s\\u00a0\\u200b]/g, '') : n.nodeName === 'BR' || (!n.matches('hr, input') && !n.querySelector('hr') && [...n.childNodes].every(empty)));
@@ -152,7 +153,8 @@ struct MailWebView: UIViewRepresentable {
         /// 系统回收了网页进程（内存紧张）：重新加载，不留一片空白
         func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
             loaded = nil
-            view.loadHTMLString(MailWebView.document(parent.html), baseURL: MailResourceHandler.base)
+            quotes = parent.showQuotes
+            view.loadHTMLString(MailWebView.document(parent.html, quotesOpen: parent.showQuotes), baseURL: MailResourceHandler.base)
         }
     }
 }

@@ -7,7 +7,7 @@
 import { deleteBlobs } from "./mail";
 import type { Env } from "./env";
 import { imageError, imageResponse, imageTarget, imageType, protectHtml, proxyUrl, relayImage, requestImage, verifyProxy } from "./privacy";
-import { blobs, putMany, storageMode, type PutItem } from "./storage";
+import { blobs, liteDbSize, putMany, storageMode, type PutItem } from "./storage";
 import { chunk, now, placeholders, sha256hex } from "./util";
 
 interface Item {
@@ -31,6 +31,12 @@ const LIMITS = {
   r2: { image: 10 * 1024 * 1024, message: 30 * 1024 * 1024, total: 2 * 1024 ** 3 },
   lite: { image: 3 * 1024 * 1024, message: 15 * 1024 * 1024, total: 150 * 1024 * 1024 },
 };
+
+// 免绑卡模式的图片和邮件存在同一个数据库里（免费版 500 MB）：快满时图片让位，不能因为它们收不进新邮件
+const LITE_DB_SOFT = 400 * 1024 * 1024;
+const LITE_DB_FREE_MAX = 500 * 1024 * 1024;
+// 超出多少要让出来。大过免费版上限的一定是付费版（上限 10 GB），不用让
+const crowded = (size: number) => (size > LITE_DB_SOFT && size <= LITE_DB_FREE_MAX ? size - LITE_DB_SOFT : 0);
 
 const imageHash = async (url: string) => (await sha256hex(url)).slice(0, 24);
 const imageKey = (id: string, h: string) => `msg/${id}/img/${h}`;
@@ -62,7 +68,7 @@ export function wantsImages(pref: string | null, trustedSenders: string | null, 
 
 // ---------- 取图 ----------
 
-type Got = { data: Uint8Array; type: string } | { fail: "retry" | "big" | "bad" };
+type Got = { data: Uint8Array; type: string } | { fail: "retry" | "big" | "bad" | "quota" };
 
 async function fetchOne(target: string, max: number): Promise<Got> {
   const url = imageTarget(target);
@@ -98,14 +104,22 @@ async function fetchOne(target: string, max: number): Promise<Got> {
       at += p.byteLength;
     }
     return { data, type };
-  } catch {
+  } catch (e: any) {
+    // 这次调用的外部请求次数用完了（免费版 50 次，每次跳转也算一次），不是对方的问题
+    if (/subrequest/i.test(String(e?.message))) return { fail: "quota" };
     return { fail: "retry" }; // 超时、连不上
   }
 }
 
-// 取一封邮件还没取到的图片
-export async function fetchImages(env: Env, id: string): Promise<void> {
+// 取一封邮件还没取到的图片。到了 deadline 就不再开始下一批
+export async function fetchImages(env: Env, id: string, deadline = Date.now() + RUN_MS): Promise<void> {
   const t = now();
+  // 存储快满了：不存图片。删掉记录，这封邮件的图片和以前一样在显示时经代理加载
+  if (storageMode(env) === "lite" && crowded(await liteDbSize(env)) > 0) {
+    const gone = await env.DB.prepare("DELETE FROM message_images WHERE message_id = ? RETURNING items").bind(id).first<{ items: string }>();
+    if (gone) await deleteBlobs(env, imageKeys(id, gone.items));
+    return;
+  }
   // 先占住：处理期间定时任务不会再取同一封
   const row = await env.DB.prepare("UPDATE message_images SET tries = tries + 1, next_at = ? WHERE message_id = ? AND state < 2 RETURNING tries, items, bytes")
     .bind(t + LEASE, id)
@@ -113,13 +127,12 @@ export async function fetchImages(env: Env, id: string): Promise<void> {
   if (!row) return;
   const items = JSON.parse(row.items) as Item[];
   const limit = LIMITS[storageMode(env)];
-  const deadline = Date.now() + RUN_MS;
   let bytes = row.bytes;
   // 记下进度。取图期间邮件被彻底删除了（这一行没了）：刚存的图片也删掉，返回 false
-  const save = async (done?: { state: number; nextAt: number | null }): Promise<boolean> => {
+  const save = async (done?: { state: number; nextAt: number | null; tries: number }): Promise<boolean> => {
     const json = JSON.stringify(items);
     const res = await (done
-      ? env.DB.prepare("UPDATE message_images SET items = ?, bytes = ?, state = ?, next_at = ? WHERE message_id = ?").bind(json, bytes, done.state, done.nextAt, id)
+      ? env.DB.prepare("UPDATE message_images SET items = ?, bytes = ?, state = ?, next_at = ?, tries = ? WHERE message_id = ?").bind(json, bytes, done.state, done.nextAt, done.tries, id)
       : env.DB.prepare("UPDATE message_images SET items = ?, bytes = ? WHERE message_id = ?").bind(json, bytes, id)
     ).run();
     if (res.meta.changes) return true;
@@ -130,8 +143,10 @@ export async function fetchImages(env: Env, id: string): Promise<void> {
   // 没试过的排在前面；反复中断的（tries 太多）不再取
   const todo = row.tries > 8 ? [] : items.filter((i) => i.u).sort((a, b) => (a.n ?? 0) - (b.n ?? 0)).slice(0, PER_RUN);
   if (row.tries > 8) for (const i of items) delete i.u;
+  let quota = false;
+  let progress = false;
   for (const [g, group] of chunk(todo, PARALLEL).entries()) {
-    if (Date.now() > deadline) break;
+    if (quota || Date.now() > deadline) break;
     // 每批取完就记进度：中途被打断（免费版 CPU 时间很紧）时，已经存好的不用重来
     if (g > 0 && !(await save())) return;
     const got = await Promise.all(group.map((i) => fetchOne(i.u!, limit.image)));
@@ -139,6 +154,11 @@ export async function fetchImages(env: Env, id: string): Promise<void> {
     const saved = new Map<string, Item>();
     for (const [k, i] of group.entries()) {
       const r = got[k];
+      if ("fail" in r && r.fail === "quota") {
+        quota = true; // 不算试过：下一分钟接着取
+        continue;
+      }
+      progress = true;
       i.n = (i.n ?? 0) + 1;
       if ("fail" in r) {
         if (r.fail === "bad") i.bad = 1;
@@ -167,8 +187,8 @@ export async function fetchImages(env: Env, id: string): Promise<void> {
   const left = items.filter((i) => i.u);
   const untried = left.some((i) => !i.n);
   const state = untried ? 0 : left.length ? 1 : 2;
-  const nextAt = untried ? now() : left.length ? now() + RETRY_AFTER[Math.min(...left.map((i) => i.n!)) - 1] : null;
-  await save({ state, nextAt });
+  const nextAt = untried || quota ? now() : left.length ? now() + RETRY_AFTER[Math.min(...left.map((i) => i.n!)) - 1] : null;
+  await save({ state, nextAt, tries: quota && progress ? row.tries - 1 : row.tries });
 }
 
 // 定时任务：接着取中断的、没取到的。每分钟最多处理一封，返回是否处理了
@@ -185,12 +205,16 @@ export async function fetchDueImages(env: Env): Promise<boolean> {
 }
 
 // 存的图片超过总量上限时，从最早的邮件开始清理（之后打开这些邮件时，图片和以前一样在显示时经代理加载）。
-// R2 每天清理一次；免绑卡模式空间小，每 15 分钟一次，而且删文件要用 D1 查询（免费版每次最多 50 次），所以每次少删一点
-export async function trimImages(env: Env): Promise<void> {
+// R2 每天清理一次；免绑卡模式空间小，每 15 分钟一次，而且删文件要用 D1 查询，所以每次少删一点。
+// urgent：存储已经满了、新邮件写不进去，不管总量多少都清掉一批
+export async function trimImages(env: Env, urgent = false): Promise<void> {
   const mode = storageMode(env);
   const maxKeys = mode === "r2" ? 5000 : 900;
   const total = (await env.DB.prepare("SELECT COALESCE(SUM(bytes), 0) AS n FROM message_images").first<{ n: number }>())?.n ?? 0;
   let over = total - LIMITS[mode].total;
+  // 小图片用 base64 存，占的空间比 bytes 多三分之一
+  if (mode === "lite") over = Math.max(over, crowded(await liteDbSize(env)) * 0.75);
+  if (urgent) over = Infinity;
   for (let round = 0; over > 0 && round < (mode === "r2" ? 20 : 1); round++) {
     const { results } = await env.DB.prepare("SELECT message_id, items, bytes FROM message_images WHERE bytes > 0 ORDER BY created_at LIMIT 90").all<{ message_id: string; items: string; bytes: number }>();
     if (!results.length) return;
