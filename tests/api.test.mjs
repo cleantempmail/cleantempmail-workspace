@@ -762,6 +762,24 @@ describe("收信时取好图片", () => {
     if (process.env.TEST_STORAGE === "lite") assert.equal(blobCount(id), 0);
   });
 
+  test("图片很多很大的邮件：每封的上限按存储方式；每取完一批就记下进度", async () => {
+    const MB = 1024 * 1024;
+    const imgs = (n, q) => Array.from({ length: n }, (_, i) => `<img src="${IMG}/${q(i)}">`).join("");
+    const big = await receive("大图很多", imgs(7, (i) => `f-${i}.png?bytes=${2.5 * MB}`));
+    await until(() => plan(big.id)?.state === 2, "图片取完");
+    const stored = JSON.parse(plan(big.id).items).filter((i) => i.ok).length;
+    assert.equal(stored, process.env.TEST_STORAGE === "lite" ? 6 : 7, "免绑卡模式每封最多 15 MB");
+    assert.equal(plan(big.id).bytes, stored * 2.5 * MB);
+    assert.equal(attr(await page(big.id), "missing"), String(7 - stored));
+
+    // 前 6 张很快、第 7 张很慢：还没全部取完时，前一批的结果已经记下了
+    const slow = await receive("分批记录", imgs(7, (i) => (i < 6 ? `g-${i}.png` : "g-6.png?slow=6000")));
+    await until(() => JSON.parse(plan(slow.id).items).filter((i) => i.ok).length === 6, "第一批已记录");
+    assert.equal(plan(slow.id).state, 0, "还在取第二批");
+    await until(() => plan(slow.id).state === 2, "全部取完");
+    assert.equal(JSON.parse(plan(slow.id).items).filter((i) => i.ok).length, 7);
+  });
+
   test("存满后从最早的邮件开始清理，之后仍能经代理显示", async () => {
     const { id } = await receive("清理旧图片", `<img src="${IMG}/e-old.png">`);
     await until(() => plan(id)?.state === 2, "图片取完");

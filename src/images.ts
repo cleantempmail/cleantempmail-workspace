@@ -21,7 +21,7 @@ interface Item {
 const MAX_ITEMS = 120; // 一封邮件最多取这么多张
 const PER_RUN = 40; // 免费版每次调用最多 50 个外部请求：多的留给下一分钟
 const PARALLEL = 6; // Workers 同时最多 6 个连接
-const RUN_MS = 25_000; // 收完信的后台任务大约只有 30 秒，剩下的交给定时任务
+const RUN_MS = 18_000; // 收完信的后台任务大约只有 30 秒，每批最多等 10 秒：到这个时间就不再开始下一批，剩下的交给定时任务
 const LEASE = 120; // 处理中途被中断的，过这么多秒由定时任务接手
 const RETRY_AFTER = [300, 3600]; // 第 1、2 次没取到之后隔多久再试
 const MAX_URL = 4096;
@@ -29,7 +29,7 @@ const MAX_URL = 4096;
 // 免绑卡模式存在 D1 / KV 里，空间小得多（免费版 D1 每个库 500 MB，还要留给邮件本身）
 const LIMITS = {
   r2: { image: 10 * 1024 * 1024, message: 30 * 1024 * 1024, total: 2 * 1024 ** 3 },
-  lite: { image: 3 * 1024 * 1024, message: 6 * 1024 * 1024, total: 150 * 1024 * 1024 },
+  lite: { image: 3 * 1024 * 1024, message: 15 * 1024 * 1024, total: 150 * 1024 * 1024 },
 };
 
 const imageHash = async (url: string) => (await sha256hex(url)).slice(0, 24);
@@ -115,26 +115,39 @@ export async function fetchImages(env: Env, id: string): Promise<void> {
   const limit = LIMITS[storageMode(env)];
   const deadline = Date.now() + RUN_MS;
   let bytes = row.bytes;
+  // 记下进度。取图期间邮件被彻底删除了（这一行没了）：刚存的图片也删掉，返回 false
+  const save = async (done?: { state: number; nextAt: number | null }): Promise<boolean> => {
+    const json = JSON.stringify(items);
+    const res = await (done
+      ? env.DB.prepare("UPDATE message_images SET items = ?, bytes = ?, state = ?, next_at = ? WHERE message_id = ?").bind(json, bytes, done.state, done.nextAt, id)
+      : env.DB.prepare("UPDATE message_images SET items = ?, bytes = ? WHERE message_id = ?").bind(json, bytes, id)
+    ).run();
+    if (res.meta.changes) return true;
+    await deleteBlobs(env, items.map((i) => imageKey(id, i.h)));
+    return false;
+  };
 
   // 没试过的排在前面；反复中断的（tries 太多）不再取
   const todo = row.tries > 8 ? [] : items.filter((i) => i.u).sort((a, b) => (a.n ?? 0) - (b.n ?? 0)).slice(0, PER_RUN);
   if (row.tries > 8) for (const i of items) delete i.u;
-  for (const group of chunk(todo, PARALLEL)) {
+  for (const [g, group] of chunk(todo, PARALLEL).entries()) {
     if (Date.now() > deadline) break;
+    // 每批取完就记进度：中途被打断（免费版 CPU 时间很紧）时，已经存好的不用重来
+    if (g > 0 && !(await save())) return;
     const got = await Promise.all(group.map((i) => fetchOne(i.u!, limit.image)));
     const puts: PutItem[] = [];
     const saved = new Map<string, Item>();
     for (const [k, i] of group.entries()) {
-      const g = got[k];
+      const r = got[k];
       i.n = (i.n ?? 0) + 1;
-      if ("fail" in g) {
-        if (g.fail === "bad") i.bad = 1;
-        if (g.fail !== "retry" || i.n > RETRY_AFTER.length) delete i.u;
-      } else if (bytes + g.data.byteLength > limit.message) {
+      if ("fail" in r) {
+        if (r.fail === "bad") i.bad = 1;
+        if (r.fail !== "retry" || i.n > RETRY_AFTER.length) delete i.u;
+      } else if (bytes + r.data.byteLength > limit.message) {
         delete i.u;
       } else {
-        bytes += g.data.byteLength;
-        puts.push({ key: imageKey(id, i.h), value: g.data, opts: { httpMetadata: { contentType: g.type } } });
+        bytes += r.data.byteLength;
+        puts.push({ key: imageKey(id, i.h), value: r.data, opts: { httpMetadata: { contentType: r.type } } });
         saved.set(imageKey(id, i.h), i);
       }
     }
@@ -155,11 +168,7 @@ export async function fetchImages(env: Env, id: string): Promise<void> {
   const untried = left.some((i) => !i.n);
   const state = untried ? 0 : left.length ? 1 : 2;
   const nextAt = untried ? now() : left.length ? now() + RETRY_AFTER[Math.min(...left.map((i) => i.n!)) - 1] : null;
-  const res = await env.DB.prepare("UPDATE message_images SET state = ?, next_at = ?, items = ?, bytes = ? WHERE message_id = ?")
-    .bind(state, nextAt, JSON.stringify(items), bytes, id)
-    .run();
-  // 取图期间邮件被彻底删除了：刚存的图片也删掉
-  if (!res.meta.changes) await deleteBlobs(env, items.map((i) => imageKey(id, i.h)));
+  await save({ state, nextAt });
 }
 
 // 定时任务：接着取中断的、没取到的。每分钟最多处理一封，返回是否处理了
