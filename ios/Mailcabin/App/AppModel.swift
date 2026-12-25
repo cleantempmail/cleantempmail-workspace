@@ -69,6 +69,12 @@ final class AppModel {
         try await enter(url, session: MailboxClient(url: url, session: nil, http: http).login(password: password))
     }
 
+    /// 自己部署的邮箱：用刚拿到的 Cloudflare 授权登录
+    func connect(_ mailbox: SelfHosted, cloudflare token: String) async throws {
+        let (url, login) = try await mailbox.login(cloudflare: token, http: http)
+        try await enter(url, session: login.session, email: login.email, authorized: true)
+    }
+
     /// 扫码登录：二维码是另一台已登录的设备上生成的
     func connect(_ pairing: PairingCode) async throws {
         let login = try await MailboxClient(url: pairing.server, session: nil, http: http).login(pairing: pairing.code)
@@ -101,10 +107,13 @@ final class AppModel {
     let hidesDemoNotice = false
     #endif
 
-    private func enter(_ url: URL, session: String, email: String? = nil) async throws {
+    /// authorized：是用手机里的 Cloudflare 授权登录的，这份授权属于这个邮箱
+    private func enter(_ url: URL, session: String, email: String? = nil, authorized: Bool = false) async throws {
         let domains = try await MailboxClient(url: url, session: session, http: http).domains()
         // 默认用能发信的域名。自己部署的邮箱怎么发信由网页版设置，这里不判断限制，发不出去时服务端会说明原因
         let domain = domains.first { $0.send_provider != "none" } ?? domains.first
+        // 之前授权过但没用上的 Cloudflare 登录和这个邮箱无关：留着的话，管理域名时会发给别人的邮箱
+        if !authorized { forgetAuthorization() }
         connect(MailboxAccount(deployment: .existing(url), domain: domain?.name, email: email, canSendToAnyone: true, session: session))
     }
 
@@ -161,6 +170,14 @@ final class AppModel {
 
     private func makeSession(_ tokens: OAuthTokens) -> OAuthSession {
         OAuthSession(client: OAuthClient(provider: config.cloudflare, http: http), tokens: tokens) { [cloudflareItem] in cloudflareItem.save($0) }
+    }
+
+    /// 撤销并删掉手机里的 Cloudflare 授权
+    func forgetAuthorization() {
+        guard let old = cloudflareSession() else { return }
+        cloudflareItem.delete()
+        cloudflare = nil
+        Task { await old.revoke() }
     }
 
     func authorizeCloudflare(_ authenticate: Authenticate) async throws -> OAuthSession {
@@ -229,6 +246,14 @@ final class AppModel {
     func canNowSendToAnyone() {
         guard var account, !account.canSendToAnyone else { return }
         account.canSendToAnyone = true
+        store.mailbox.save(account)
+        self.account = account
+    }
+
+    /// 接通了第一个域名：写信和收件箱的提示从现在起用它
+    func adopt(domain: String) {
+        guard var account, account.domain == nil else { return }
+        account.domain = domain
         store.mailbox.save(account)
         self.account = account
     }

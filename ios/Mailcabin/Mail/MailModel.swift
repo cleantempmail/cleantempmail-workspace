@@ -9,6 +9,10 @@ final class MailModel {
     private(set) var stats = MailStats.empty
     private(set) var labels: [MailLabel] = []
     private(set) var domains: [MailDomain] = []
+    /// 从服务端取到过域名。没取到时不能说「还没有域名」
+    private(set) var domainsLoaded = false
+    /// 邮箱设成「先询问」时，仍然直接显示图片的发件人
+    private(set) var trustedSenders: [String] = []
     private(set) var identities: [MailIdentity] = []
     private(set) var rules: [MailRule] = []
     private(set) var blocked: [BlockedSender] = []
@@ -38,7 +42,7 @@ final class MailModel {
 
     // MARK: 加载
 
-    private struct Sidebar: Codable, Sendable { var stats: MailStats; var labels: [MailLabel]; var identities: [MailIdentity]; var addresses: [MailboxAddress]?; var me: Me? }
+    private struct Sidebar: Codable, Sendable { var stats: MailStats; var labels: [MailLabel]; var identities: [MailIdentity]; var addresses: [MailboxAddress]?; var me: Me?; var trustedSenders: [String]? }
 
     var isAdmin: Bool { me?.isAdmin ?? true }
     /// 服务器没有配置 AI，或用户关掉了，就不显示相关按钮
@@ -51,15 +55,17 @@ final class MailModel {
             identities = saved.identities
             addresses = saved.addresses ?? []
             me = saved.me
+            trustedSenders = saved.trustedSenders ?? []
         }
         async let counts: Void = refreshStats()
         async let rest: Void = refreshDirectory()
         _ = await (counts, rest)
-        await app.cache.save(Sidebar(stats: stats, labels: labels, identities: identities, addresses: addresses, me: me), .sidebar, "sidebar")
+        await app.cache.save(Sidebar(stats: stats, labels: labels, identities: identities, addresses: addresses, me: me, trustedSenders: trustedSenders), .sidebar, "sidebar")
     }
 
     func refreshStats() async {
         guard let fresh = try? await app.call({ try await $0.stats() }) else { return }
+        if fresh.remoteImages == "ask", let trusted = try? await app.call({ try await $0.settings() }).trustedSenders, trusted != trustedSenders { trustedSenders = trusted }
         if fresh != stats { stats = fresh }
         guard app.pushEndpoint != nil else { return }
         // 都看过了（包括在网页上看的）：通知和角标一起清掉
@@ -77,7 +83,7 @@ final class MailModel {
         async let me = try? app.call { try await $0.me() }
         if let me = await me, me.role != nil, me != self.me { self.me = me }
         if let labels = await labels, labels != self.labels { self.labels = labels }
-        if let domains = await domains, domains != self.domains { self.domains = domains }
+        if let domains = await domains { show(domains) }
         if let identities = await identities, identities != self.identities { self.identities = identities }
         if let rules = await rules, rules != self.rules { self.rules = rules }
         if let blocked = await blocked, blocked != self.blocked { self.blocked = blocked }
@@ -85,7 +91,14 @@ final class MailModel {
     }
 
     func refreshAddresses() async { if let fresh = try? await app.call({ try await $0.addresses() }), fresh != addresses { addresses = fresh } }
-    func refreshDomains() async { if let fresh = try? await app.call({ try await $0.domains() }), fresh != domains { domains = fresh } }
+    func refreshDomains() async { if let fresh = try? await app.call({ try await $0.domains() }) { show(fresh) } }
+    private func show(_ fresh: [MailDomain]) {
+        if fresh != domains { domains = fresh }
+        if !domainsLoaded { domainsLoaded = true }
+    }
+
+    /// 要不要自动显示这个发件人的图片：和网页版、收信时取图用同一个条件
+    func showsImages(from sender: String) -> Bool { stats.remoteImages != "ask" || trustedSenders.contains(sender.lowercased()) }
 
     func info(_ address: String) -> MailboxAddress { addresses.first { $0.address == address } ?? MailboxAddress(address: address, domain: address.split(separator: "@").last.map(String.init) ?? "") }
 

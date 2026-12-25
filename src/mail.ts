@@ -3,12 +3,12 @@ import PostalMime, { addressParser, decodeWords, type Email } from "postal-mime"
 import { detectBounce } from "./bounce";
 import type { Env } from "./env";
 import { aiIsSpam, applyRules, blocklistAction, loadRules, parseAuth, type RuleActions } from "./filters";
-import { fetchImages, imageKeys, planImages, wantsImages } from "./images";
+import { fetchImages, imageKeys, planImages, trimImages, wantsImages } from "./images";
 import { notifyNewMail } from "./push";
 import { ftsStatement, peopleText, withFiles } from "./search";
 import { refreshThreads, touch } from "./threads";
 import { chunk, domainOf, escapeRegExp, getSettings, htmlToText, logEvent, now, placeholders, randomId, sha256hex, snippetOf } from "./util";
-import { blobs, putMany, type PutItem } from "./storage";
+import { blobs, isStorageFull, putMany, type PutItem } from "./storage";
 
 export interface StoredAttachment {
   filename: string;
@@ -220,8 +220,6 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env, 
     throw e;
   }
   if (res.status !== "stored") return;
-  // 不等它：取图慢时不能拖住收信（对方会以为没收到而重投）。中断了由定时任务接着取
-  if (res.images && ctx) ctx.waitUntil(fetchImages(env, res.id!).catch((e) => console.warn("image prefetch", e?.message)));
   if (res.forward) {
     try {
       await message.forward(res.forward);
@@ -229,15 +227,18 @@ export async function handleInbound(message: ForwardableEmailMessage, env: Env, 
       console.warn("rule forward failed", res.forward, e);
     }
   }
-  if (res.notify && !addrRow?.muted) {
-    const p = notifyNewMail(env, rcpt, null).catch(() => {});
-    if (ctx) ctx.waitUntil(p);
-    else await p;
-  }
+  const notified = res.notify && !addrRow?.muted ? notifyNewMail(env, rcpt, null).catch(() => {}) : Promise.resolve();
+  if (!ctx) return notified;
+  // 转发和通知发完才取图：同时最多 6 个连接，图片服务器慢的话会把通知堵在后面。
+  // 不等它：不能拖住收信（对方会以为没收到而重投）。截止时间从现在算起，没取完的由定时任务接着取
+  const deadline = Date.now() + 18_000;
+  ctx.waitUntil(res.images ? notified.then(() => fetchImages(env, res.id!, deadline)).catch((e) => console.warn("image prefetch", e?.message)) : notified);
 }
 
 export async function ingest(env: Env, input: IngestInput, state: { persisted: boolean } = { persisted: false }): Promise<IngestResult> {
   const { raw, rcpt, headers: hdr } = input;
+  // 存储满了：预先存的图片随时可以再取，先清掉一批给邮件让位
+  const makeRoom = () => trimImages(env, true);
   const folder = input.folder ?? "inbox";
   const domain = domainOf(rcpt);
   const messageId = hdr.get("message-id")?.trim() || (await stableMessageId(raw, hdr));
@@ -269,7 +270,12 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     state.persisted = true;
   } else {
     id = (await sha256hex(`${rcpt}\n${folder}\n${messageId}`)).slice(0, 32);
-    await blobs(env).put(`msg/${id}/raw.eml`, raw, { httpMetadata: { contentType: "message/rfc822" } });
+    const saveRaw = () => blobs(env).put(`msg/${id}/raw.eml`, raw, { httpMetadata: { contentType: "message/rfc822" } });
+    await saveRaw().catch(async (e) => {
+      if (!isStorageFull(e)) throw e;
+      await makeRoom();
+      await saveRaw();
+    });
     threadId = await resolveThread(env, rcpt, [...parseRefs(hInReplyTo), ...parseRefs(hRefs)], hSubject, [hFrom.address]);
     const ins = await env.DB.prepare(
       `INSERT OR IGNORE INTO messages (id, folder, mailbox, domain, from_addr, from_name, to_addrs, subject, snippet, message_id, in_reply_to, refs,
@@ -321,10 +327,10 @@ export async function ingest(env: Env, input: IngestInput, state: { persisted: b
     text = "（这封邮件的格式无法解析，可以在「更多」菜单中下载原始邮件查看。）";
   }
   // 附件写入失败的标记出来（下载时提示改用原始邮件），不影响收信
-  const failedAtt = new Set(await putMany(env, puts));
+  const failedAtt = new Set(await putMany(env, puts, makeRoom));
   for (const a of attachments) if (failedAtt.has(a.key)) a.missing = true;
   if (failedAtt.size) parseError ??= `${failedAtt.size} 个附件保存失败`;
-  const bodyFailed = (await putMany(env, [{ key: `msg/${id}/body.json`, value: JSON.stringify({ text, html, attachments } satisfies StoredBody), opts: { httpMetadata: { contentType: "application/json" } } }])).length > 0;
+  const bodyFailed = (await putMany(env, [{ key: `msg/${id}/body.json`, value: JSON.stringify({ text, html, attachments } satisfies StoredBody), opts: { httpMetadata: { contentType: "application/json" } } }], makeRoom)).length > 0;
   if (bodyFailed) parseError = "正文保存失败";
 
   const subject = parsed?.subject ?? hSubject;

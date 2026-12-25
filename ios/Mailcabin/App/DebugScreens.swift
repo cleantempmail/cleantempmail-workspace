@@ -36,6 +36,15 @@ struct DebugScreen: View {
             if let zone = try? JSONDecoder().decode(CloudflareZone.self, from: Data(#"{"id":"z","name":"example.com","status":"active"}"#.utf8)) {
                 NavigationStack { SetupPageView(setup: SetupModel(app: app, finished: zone)) }
             }
+        case "setup-mailboxes":
+            NavigationStack { SetupPageView(setup: SetupModel(app: app, page: .mailboxes([SelfHosted(worker: "cf-mailbox", urls: [URL(string: "https://web.example.com")!], owner: .me), SelfHosted(worker: "b", urls: [URL(string: "https://team.example.com")!], owner: .other), SelfHosted(worker: "c", urls: [URL(string: "https://new.example.com")!], owner: .nobody)]), error: String(localized: "网络连不上，请检查网络后再试。"))) }
+        case "setup-unreachable":
+            NavigationStack { SetupPageView(setup: SetupModel(app: app, page: .unreachable(.init(deployment: .existing(URL(string: "https://mail.example.com")!), url: URL(string: "https://mail.example.com")!, reason: String(localized: "网络连不上，请检查网络后再试。"), own: [SelfHosted(worker: "b", urls: [URL(string: "https://web.example.com")!], owner: .me)])))) }
+        case "setup-domains":
+            if let zones = try? JSONDecoder().decode([CloudflareZone].self, from: Data(#"[{"id":"a","name":"example.com","status":"active"},{"id":"b","name":"example.org","status":"active"}]"#.utf8)) {
+                NavigationStack { SetupPageView(setup: SetupModel(app: app, page: .chooseDomain(zones))) }
+            }
+        case "blocked-images": ScrollView { MissingImagesNotice(count: 3) {}.padding() }
         case "add-domain": AddDomainView(mail: mail)
         case "member": MemberEditor(member: MailMember(), mail: mail, isNew: true) {}
         case "template": TemplateEditor(template: MailTemplate()) {}

@@ -12,3 +12,6 @@ Mailcabin/Mailcabin.entitlements
 NotificationService/Info.plist
 NotificationService/NotificationService.entitlements
 build
+
+# App Store Connect API 密钥（对公司的所有 App 有效），绝不提交
+secrets/

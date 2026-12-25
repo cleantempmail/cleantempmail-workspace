@@ -23,6 +23,8 @@ struct SetupPageView: View {
         switch setup.page {
         case .welcome: WelcomeView(setup: setup)
         case .chooseAccount(let accounts): ChooseAccountView(setup: setup, accounts: accounts)
+        case .mailboxes(let mailboxes): MailboxesView(setup: setup, mailboxes: mailboxes)
+        case .unreachable(let problem): UnreachableView(setup: setup, problem: problem)
         case .chooseDomain(let zones): ChooseDomainView(setup: setup, zones: zones)
         case .noDomain: NoDomainView(setup: setup)
         case .confirm(let zone, let check): ConfirmReplaceView(setup: setup, zone: zone, check: check)
@@ -168,6 +170,125 @@ private struct PairingWhenFronted: ViewModifier {
     func body(content: Content) -> some View { if covered { content } else { content.pairingPrompt() } }
 }
 
+private struct SetupBackButton: ViewModifier {
+    let setup: SetupModel
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .topBarLeading) { Button("返回", systemImage: "chevron.backward", action: action).disabled(setup.busy) }
+        }
+    }
+}
+
+private extension View {
+    func setupBack(_ setup: SetupModel) -> some View { modifier(SetupBackButton(setup: setup) { setup.back() }) }
+}
+
+/// 自己部署的邮箱列表。管理员不是自己的，点了只打开密码登录，不把授权发过去
+private struct MailboxRows: View {
+    let setup: SetupModel
+    let mailboxes: [SelfHosted]
+    @State private var password: SelfHosted?
+
+    var body: some View {
+        ForEach(mailboxes) { mailbox in
+            Button {
+                if mailbox.needsPassword { password = mailbox } else { Task { await setup.connect(mailbox) } }
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mailbox.host)
+                        if let note = Self.note(mailbox.owner) { Text(note).font(.footnote).foregroundStyle(Color.secondary) }
+                    }
+                } icon: { Image(systemName: "envelope") }
+            }
+        }
+        .sheet(item: $password) { ConnectView(address: $0.host) }
+    }
+
+    static func note(_ owner: SelfHosted.Owner) -> LocalizedStringKey? {
+        switch owner {
+        case .me: nil
+        case .nobody: "还没有管理员，登录后你就是管理员"
+        case .other: "管理员是另一个 Cloudflare 用户，要用密码、扫码或成员登录"
+        case .token: "是用 API 令牌设置的，请用管理员密码登录"
+        case .unknown: "只登录你自己的邮箱"
+        }
+    }
+}
+
+private struct MailboxesView: View {
+    let setup: SetupModel
+    let mailboxes: [SelfHosted]
+    @State private var password = false
+
+    var body: some View {
+        List {
+            Section {
+                MailboxRows(setup: setup, mailboxes: mailboxes)
+            } footer: {
+                Text("这个 Cloudflare 账户里已经有邮箱，点一下就能登录。")
+            }
+            if setup.error != nil { Section { ErrorText(message: setup.error) } }
+            Section {
+                Button("用管理员密码登录") { password = true }
+                Button("另外开通一个新邮箱") { Task { await setup.reloadDomains() } }
+            }
+        }
+        .disabled(setup.busy)
+        .overlay { if setup.busy { ProgressView() } }
+        .navigationTitle("账户里的邮箱")
+        .setupBack(setup)
+        .sheet(isPresented: $password) { ConnectView(address: mailboxes.first?.host ?? "") }
+    }
+}
+
+/// 应用开通过的邮箱这次没连上：说明原因，可以重试；建到一半的可以重新设置
+private struct UnreachableView: View {
+    let setup: SetupModel
+    let problem: SetupModel.Problem
+    @State private var joining = false
+    @State private var password = false
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("没能连上你的邮箱", systemImage: "exclamationmark.icloud").font(.headline)
+                    Text(problem.url.host() ?? "").font(.footnote).foregroundStyle(.secondary)
+                    Text(problem.reason)
+                }
+                .padding(.vertical, 4)
+            }
+            Section {
+                Button("重试") { Task { await setup.reopen() } }
+                if problem.othersMailbox { Button("我是团队成员") { joining = true } }
+                if problem.refused { Button("重新授权") { setup.restart() } } else { Button("重新设置") { Task { await setup.reloadDomains() } } }
+            } footer: {
+                if !problem.refused { Text("重新设置会修复邮箱服务，已有的邮件会保留。") }
+            }
+            if !problem.own.isEmpty {
+                Section("账户里的其他邮箱") {
+                    MailboxRows(setup: setup, mailboxes: problem.own)
+                    Button("用管理员密码登录") { password = true }
+                }
+            }
+            if setup.error != nil { Section { ErrorText(message: setup.error) } }
+        }
+        .disabled(setup.busy)
+        .overlay { if setup.busy { ProgressView() } }
+        .setupBack(setup)
+        .sheet(isPresented: $password) { ConnectView(address: problem.own.first?.host ?? "") }
+        .sheet(isPresented: $joining) {
+            NavigationStack {
+                MemberLoginView(address: problem.url.host() ?? "")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { joining = false } } }
+            }
+        }
+    }
+}
+
 private struct ChooseAccountView: View {
     let setup: SetupModel
     let accounts: [CloudflareAccount]
@@ -186,6 +307,7 @@ private struct ChooseAccountView: View {
         .disabled(setup.busy)
         .overlay { if setup.busy { ProgressView() } }
         .navigationTitle("选择账户")
+        .setupBack(setup)
     }
 }
 
@@ -207,6 +329,7 @@ private struct ChooseDomainView: View {
             }
         }
         .navigationTitle("选一个域名")
+        .setupBack(setup)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 12) {
                 ErrorText(message: setup.error)
@@ -255,6 +378,7 @@ private struct NoDomainView: View {
                 .disabled(setup.busy)
             ErrorText(message: setup.error)
         }
+        .setupBack(setup)
     }
 }
 
@@ -281,12 +405,13 @@ private struct ConfirmReplaceView: View {
             }
             Section {
                 Button("改用 Mailcabin 收信", role: .destructive) { setup.confirm(zone) }
-                Button("换一个域名") { Task { await setup.backToDomains() } }
+                Button("换一个域名") { setup.backToDomains() }
             } footer: {
                 Text("原来的设置会先备份。")
             }
         }
         .navigationTitle("先确认一下")
+        .modifier(SetupBackButton(setup: setup) { setup.backToDomains() })
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -310,6 +435,7 @@ private struct SetupProgressView: View {
             ErrorText(message: setup.error)
             if setup.error != nil {
                 PrimaryButton(title: "重试") { setup.retry() }
+                Button("换一个域名") { setup.backToDomains() }.frame(maxWidth: .infinity)
             } else if setup.canEnter {
                 Text("邮箱已经建好。可以先进去，域名生效后邮件会自动进来。")
                     .font(.footnote)

@@ -61,7 +61,7 @@ struct ThreadView: View {
         .refreshable { await load() }
         .sheet(item: $newRule) { RuleEditor(rule: $0, mail: mail) }
         .task {
-            let model = model ?? ThreadModel(id: threadID, trash: folder == .trash, side: folder.side, app: app)
+            let model = model ?? ThreadModel(id: threadID, trash: folder == .trash, spam: folder == .spam, side: folder.side, app: app)
             self.model = model
             await load()
         }

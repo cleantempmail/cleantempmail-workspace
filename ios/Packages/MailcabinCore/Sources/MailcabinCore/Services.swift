@@ -11,6 +11,8 @@ public struct Services: Sendable {
     public var resolvers: [URL]
     /// 部署后的邮箱地址：<Worker 名>.<账户子域>.workers.dev
     public var mailboxURL: @Sendable (_ worker: String, _ subdomain: String) -> URL
+    /// 邮箱用自己的域名时的网址
+    public var customURL: @Sendable (_ host: String) -> URL
 
     public static let production = Services(
         cloudflareAPI: URL(string: "https://api.cloudflare.com/client/v4")!,
@@ -19,7 +21,8 @@ public struct Services: Sendable {
         cloudflareRevoke: URL(string: "https://dash.cloudflare.com/oauth2/revoke")!,
         resend: URL(string: "https://api.resend.com")!,
         resolvers: [URL(string: "https://cloudflare-dns.com/dns-query")!, URL(string: "https://dns.google/resolve")!],
-        mailboxURL: { URL(string: "https://\($0).\($1).workers.dev")! }
+        mailboxURL: { URL(string: "https://\($0).\($1).workers.dev")! },
+        customURL: { URL(string: "https://\($0)")! }
     )
 
     /// 本地模拟环境：mailbox 端口固定是 origin 端口 + 1
@@ -34,7 +37,7 @@ public struct Services: Sendable {
             cloudflareRevoke: origin.appending(path: "oauth2/revoke"),
             resend: origin.appending(path: "resend"),
             resolvers: [origin.appending(path: "dns-query")],
-            mailboxURL: { _, _ in mailboxURL }
+            mailboxURL: { _, _ in mailboxURL }, customURL: { _ in mailboxURL }
         )
     }
 }

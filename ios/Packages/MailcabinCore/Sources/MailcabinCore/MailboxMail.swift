@@ -31,9 +31,17 @@ extension MailboxClient {
         return try await call("GET", "api/threads/\(id)", query: query)
     }
 
-    /// 服务端处理过的网页正文：去掉脚本，图片改走隐私代理
-    public func html(message id: String, images: Bool) async throws -> String {
-        String(decoding: try await bytes("api/messages/\(id)/html", query: images ? ["images": "1"] : [:]).data, as: UTF8.self)
+    /// 正文里网上的图片怎么处理
+    public enum RemoteImages: String, Sendable {
+        case blocked = "0"
+        case shown = "1"
+        /// 收信时没取到的也现在去取：发件人可能知道你看了邮件，用户点了才用
+        case live = "2"
+    }
+
+    /// 服务端处理过的网页正文：去掉脚本，图片改由用户自己的邮箱提供
+    public func html(message id: String, images: RemoteImages) async throws -> String {
+        String(decoding: try await bytes("api/messages/\(id)/html", query: ["images": images.rawValue]).data, as: UTF8.self)
     }
 
     /// 原始正文，回复和转发时引用

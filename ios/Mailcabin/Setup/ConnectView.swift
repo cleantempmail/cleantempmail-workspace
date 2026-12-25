@@ -6,7 +6,7 @@ import VisionKit
 struct ConnectView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var address = ""
+    @State var address = ""
     @State private var password = ""
     @State private var busy = false
     @State private var error: String?
@@ -66,7 +66,7 @@ struct ConnectView: View {
 struct MemberLoginView: View {
     @Environment(AppModel.self) private var app
     @State private var email = ""
-    @State private var address = ""
+    @State var address = ""
     @State private var sent = false
     @State private var busy = false
     @State private var error: String?

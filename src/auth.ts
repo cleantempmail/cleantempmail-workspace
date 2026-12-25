@@ -217,9 +217,9 @@ auth.get("/callback", async (c) => {
 });
 
 // 用 Cloudflare 授权证明身份：还没有管理员就认领，已有管理员时必须是同一个 Cloudflare 用户
-async function ownerByCloudflare(c: Context<AppEnv>, cf: Cf): Promise<{ id: string; email: string | null; claimed: boolean } | { error: string }> {
+async function ownerByCloudflare(c: Context<AppEnv>, cf: Cf): Promise<{ id: string; email: string | null; claimed: boolean } | { error: string; code?: string }> {
   const user = await cf.user();
-  const taken = { error: "这套邮箱已绑定到另一个 Cloudflare 用户。团队成员请在登录页使用「成员登录」。" };
+  const taken = { error: "这套邮箱已绑定到另一个 Cloudflare 用户。团队成员请在登录页使用「成员登录」。", code: "other_owner" };
   const owner = await getSetting(c.env, "owner_user_id");
   if (!owner) {
     // 还没有管理员：和首次设置一样，授权的账户必须是部署了本应用、并且拥有当前网址的那个账户，
@@ -233,6 +233,8 @@ async function ownerByCloudflare(c: Context<AppEnv>, cf: Cf): Promise<{ id: stri
     if (!(await claimOwner(c.env, user.id, { account_id: accountId, owner_email: user.email ?? null }))) return taken;
     return { id: user.id, email: user.email ?? null, claimed: true };
   }
+  // 首次设置时用的 API 令牌读不到用户信息：不知道是不是同一个人，不能说成「另一个用户」
+  if (owner.startsWith("token:")) return { error: "这个邮箱是用 API 令牌设置的，请用管理员密码登录" };
   return owner === user.id ? { id: user.id, email: user.email ?? null, claimed: false } : taken;
 }
 
@@ -247,7 +249,7 @@ auth.post("/app/session", async (c) => {
     if (e instanceof CfApiError && (e.status === 401 || e.status === 403)) return { error: "Cloudflare 授权无效或已过期，请重新授权" };
     throw e;
   });
-  if ("error" in who) return c.json({ error: who.error }, 403);
+  if ("error" in who) return c.json(who, 403);
   const session = await insertSession(c, who.id, who.email, null, APP_SESSION_TTL);
   return c.json({ session, expiresAt: now() + APP_SESSION_TTL, email: who.email, claimed: who.claimed });
 });

@@ -780,6 +780,19 @@ describe("收信时取好图片", () => {
     assert.equal(JSON.parse(plan(slow.id).items).filter((i) => i.ok).length, 7);
   });
 
+  test("图片服务器没有响应：新邮件通知照样马上发出", async () => {
+    const endpoint = `${IMG}/h-push`;
+    sql(`INSERT INTO push_subs (endpoint, user_id, created_at) VALUES ('${endpoint}', 'u1', 1)`);
+    try {
+      const start = Date.now();
+      await receive("通知优先", Array.from({ length: 6 }, (_, i) => `<img src="${IMG}/h-${i}.png?slow=8000">`).join(""));
+      await until(async () => (await hits("h-push")).length === 1, "通知发出");
+      assert.ok(Date.now() - start < 6000, "不用等图片");
+    } finally {
+      sql(`DELETE FROM push_subs WHERE endpoint = '${endpoint}'`);
+    }
+  });
+
   test("存满后从最早的邮件开始清理，之后仍能经代理显示", async () => {
     const { id } = await receive("清理旧图片", `<img src="${IMG}/e-old.png">`);
     await until(() => plan(id)?.state === 2, "图片取完");

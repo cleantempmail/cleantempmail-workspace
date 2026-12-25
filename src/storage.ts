@@ -46,10 +46,11 @@ export interface PutItem {
 
 // 批量写入，返回写入失败的 key（不抛出，由调用方决定怎么降级）。
 // 免绑卡模式合并成 D1 batch：免费版每次调用最多 50 次 D1 查询，附件多的邮件逐个写会超限
-export async function putMany(env: Env, items: PutItem[]): Promise<string[]> {
+// onFull：免绑卡模式的数据库写满时调用一次来腾地方，然后把没写进去的再写一遍
+export async function putMany(env: Env, items: PutItem[], onFull?: () => Promise<unknown>): Promise<string[]> {
   if (!items.length) return [];
   const store = blobs(env);
-  if (store instanceof LiteStore) return store.putMany(items);
+  if (store instanceof LiteStore) return store.putMany(items, onFull);
   const res = await Promise.allSettled(items.map((i) => store.put(i.key, i.value, i.opts)));
   return items.filter((_, n) => res[n].status === "rejected").map((i) => i.key);
 }
@@ -149,7 +150,7 @@ class LiteStore implements BlobStore {
     await (await this.prepare(key, value, opts)).stmt.run();
   }
 
-  async putMany(items: PutItem[]): Promise<string[]> {
+  async putMany(items: PutItem[], onFull?: () => Promise<unknown>): Promise<string[]> {
     await this.ready();
     const failed: string[] = [];
     const groups: { keys: string[]; stmts: D1PreparedStatement[] }[] = [];
@@ -170,9 +171,16 @@ class LiteStore implements BlobStore {
       }
     }
     if (cur.stmts.length) groups.push(cur);
+    let room = onFull;
     for (const g of groups) {
       try {
-        await this.db.batch(g.stmts);
+        await this.db.batch(g.stmts).catch(async (e) => {
+          if (!room || !isStorageFull(e)) throw e;
+          const free = room;
+          room = undefined;
+          await free();
+          await this.db.batch(g.stmts); // 整组是一个事务，失败时什么都没写，可以重来
+        });
       } catch {
         failed.push(...g.keys);
       }
@@ -251,6 +259,13 @@ class LiteStore implements BlobStore {
     return { objects: results.map(toInfo), truncated, cursor: truncated ? results[results.length - 1].key : undefined };
   }
 }
+
+// 免绑卡模式：存文件的数据库现在有多大（不算已删除、可以重复利用的空间）
+export async function liteDbSize(env: Env): Promise<number> {
+  const r = await (env.BLOBS ?? env.DB).prepare("SELECT 1").run();
+  return r.meta.size_after ?? 0;
+}
+export const isStorageFull = (e: any) => /maximum DB size|database or disk is full|SQLITE_FULL/i.test(String(e?.message ?? e));
 
 // 免绑卡模式的用量（设置页显示）
 export async function liteUsage(env: Env): Promise<{ d1Bytes: number; kvBytes: number; separateDb: boolean; hasKv: boolean }> {
